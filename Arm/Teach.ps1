@@ -49,7 +49,7 @@ function Save-Point($pulse){
  $status.Text="已保存 $($pointNames[$k])，请重新预览。"
 }
 function Get-FactoryGap($raw){
- $end=(Get-Content "$PSScriptRoot\factory-map.json" -Raw|ConvertFrom-Json).pick_init[0]
+ $end=(Get-Content "$PSScriptRoot\factory-map.json" -Raw|ConvertFrom-Json).factory_ready[0]
  $gap=0
  for($k=0;$k -lt 6;$k++){$gap=[math]::Max($gap,[int][math]::Abs($end[$k+1]-$raw[$k]))}
  return $gap

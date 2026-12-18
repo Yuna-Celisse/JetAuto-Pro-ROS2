@@ -85,3 +85,146 @@ def tunnel(parent, cameras, output, done):
         cam.timer.start(1000)
     return launch(parent, '', output, done, opts)
 
+
+class PoseStream:
+    """One long-lived read-only session, independent of movement requests."""
+    def __init__(self, parent, receive, status, task=None):
+        import base64
+        from pathlib import Path
+        code = base64.b64encode(Path(__file__).with_name('pose_listener.py').read_bytes()).decode()
+        self.command = f'python3 -u -c "$(echo {code} | base64 -d)"'
+        self.parent = parent
+        self.receive = receive
+        self.status = status
+        self.task = task
+        self.process = None
+        self.retry = QTimer(parent)
+        self.retry.setSingleShot(True)
+        self.retry.timeout.connect(self.connect)
+        self.watch = QTimer(parent)
+        self.watch.setSingleShot(True)
+        self.watch.timeout.connect(self.timeout)
+        self.closed = False
+        self.error = ''
+        self.retry.start(0)
+
+    def connect(self):
+        if self.closed or self.process:
+            return
+        self.status('正在连接姿态流…')
+        self.watch.start(18000)
+        self.process = launch(self.parent, self.command, self.line, self.done)
+
+    def line(self, line):
+        if self.closed:
+            return
+        fields = line.split()
+        if len(fields)==7 and fields[0]=='POSE' and all(
+                x.isdecimal() and len(x)<=4 and int(x)<=1000 for x in fields[1:]):
+            self.watch.start(5500)
+            self.error = ''
+            self.receive(list(map(int,fields[1:])))
+        elif self.task and line in ("TASK 0","TASK 1"):
+            self.task(line == "TASK 1")
+        elif self.task and len(fields)>=3 and fields[0]=='TASK' and fields[1] in ('0','1'):
+            self.task(fields[1]=='1',fields[2],' '.join(fields[3:]))
+        elif line:
+            self.error = line[-180:]
+
+    def timeout(self):
+        if self.process:
+            self.process.kill()
+
+    def done(self, code):
+        self.process = None
+        self.watch.stop()
+        if not self.closed:
+            self.status('姿态流中断 · 自动重连中')
+            self.retry.start(3000)
+
+    def close(self):
+        self.closed = True
+        self.watch.stop()
+        self.retry.stop()
+        if self.process:
+            self.process.closeWriteChannel()
+
+
+class ArmSession:
+    """Single-flight request channel, separate from the read-only pose stream."""
+    def __init__(self, parent, changed):
+        import base64
+        from pathlib import Path
+        import io, zipfile
+        root = Path(__file__).resolve().parent.parent
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, 'w', zipfile.ZIP_DEFLATED) as z:
+            for name in ('console/__init__.py','console/arm_session.py','console/motion.py',
+                         'console/cartesian.py','console/key_lease.py','calibration.json','factory-map.json'):
+                z.write(root/name,name)
+        # Ship the same kinematics and calibration used by the Qt renderer.
+        script = """import tempfile,zipfile,base64,io,sys
+with tempfile.TemporaryDirectory() as d:
+    zipfile.ZipFile(io.BytesIO(base64.b64decode(sys.argv[1]))).extractall(d)
+    sys.path.insert(0,d)
+    from console.arm_session import main
+    main()
+"""
+        code = base64.b64encode(script.encode()).decode()
+        data = base64.b64encode(bundle.getvalue()).decode()
+        self.command = f'python3 -u -c "$(echo {code} | base64 -d)" {data}'
+        self.parent = parent
+        self.changed = changed
+        self.closed = self.ready = False
+        self.process = self.active = None
+        self.retry = QTimer(parent)
+        self.retry.setSingleShot(True)
+        self.retry.timeout.connect(self.connect)
+        self.retry.start(0)
+
+    def connect(self):
+        if not self.closed:
+            self.process = launch(self.parent,self.command,self.line,self.done)
+
+    def request(self, speed, cmd, receive, finish):
+        if not self.ready or self.active:
+            raise RuntimeError('机械臂通道未就绪')
+        self.active = receive,finish
+        payload = f'{speed} {cmd}\n'.encode()
+        if self.process.write(payload) != len(payload):
+            self.process.kill()
+
+    def line(self, line):
+        if line == '@READY':
+            self.ready = True
+            self.changed('机械臂控制通道已就绪')
+        elif self.active:
+            receive,finish = self.active
+            if line in ('@DONE 0','@DONE 1'):
+                self.active = None
+                finish(int(line[-1]))
+            else:
+                receive(line)
+        elif line:
+            self.changed(line)
+
+    def done(self, code):
+        self.process = None
+        self.ready = False
+        if self.active:
+            _,finish = self.active
+            self.active = None
+            finish(-1)
+        if not self.closed:
+            self.changed('控制通道断开，正在重连，不重发动作')
+            self.retry.start(3000)
+
+    def closeWriteChannel(self):
+        self.ready = False
+        if self.process:
+            self.process.closeWriteChannel()
+
+    def close(self):
+        self.closed = True
+        self.retry.stop()
+        self.closeWriteChannel()

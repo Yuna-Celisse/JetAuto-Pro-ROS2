@@ -1,5 +1,9 @@
 """ROS 2 wrapper around the verified JetAuto Pro six-servo UART driver."""
 
+import os
+import socket
+import select
+import struct
 import threading
 import time
 
@@ -65,6 +69,7 @@ class ArmNode(Node):
         self._driver_lock = threading.RLock()
         self._operation_lock = threading.Lock()
         self._cache_lock = threading.Lock()
+        self._keyboard_sample = None
         self._last_positions = None
         self._last_error = ''
         self._group = ReentrantCallbackGroup()
@@ -88,12 +93,25 @@ class ArmNode(Node):
             self.get_logger().warning(
                 'Cannot read servo load states: %s' % exc)
         self._publish_positions(self._last_positions)
+        self._key_shutdown = threading.Event()
+        self._key_thread = None
+        if not self.get_parameter('mock').value:
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            listener.bind(b'\0jetauto.arm.hold.v2')
+            listener.listen(1)
+            listener.settimeout(.1)
+            self._key_thread = threading.Thread(
+                target=self._serve_keys, args=(listener,), daemon=True)
+            self._key_thread.start()
 
         self.create_service(
             GetArmState, 'get_state', self._get_state_callback,
             callback_group=self._group)
         self.create_service(
             MoveArm, 'move', self._move_callback,
+            callback_group=self._group)
+        self.create_service(
+            MoveArm, 'keyboard_step', self._keyboard_step,
             callback_group=self._group)
         self.create_service(
             JogArm, 'jog', self._jog_callback,
@@ -171,6 +189,9 @@ class ArmNode(Node):
     def _publish_cached_state(self):
         if self._operation_lock.locked():
             return
+        sample = self._keyboard_sample
+        if sample and time.monotonic()-sample[0] < .15:
+            return  # Active keyboard feedback already publishes measured poses.
         if not self._driver_lock.acquire(blocking=False):
             return
         try:
@@ -185,8 +206,12 @@ class ArmNode(Node):
         finally:
             self._driver_lock.release()
 
-    def _begin_operation(self):
-        return self._operation_lock.acquire(blocking=False)
+    def _begin_operation(self, keyboard=False):
+        if not self._operation_lock.acquire(blocking=False):
+            return False
+        if not keyboard:
+            self._keyboard_sample = None
+        return True
 
     def _end_operation(self):
         if self._operation_lock.locked():
@@ -242,11 +267,15 @@ class ArmNode(Node):
                 continue
             time.sleep(min(.02, remaining))
 
-    def _move_callback(self, request, response):
+    def _keyboard_step(self, request, response):
+        # Only bounded position segments; no autonomous repeat on link loss.
+        return self._move_callback(request, response, keyboard=True)
+
+    def _move_callback(self, request, response, keyboard=False):
         response.accepted = False
         response.in_tolerance = False
         response.message = ''
-        if not self._begin_operation():
+        if not self._begin_operation(keyboard):
             response.message = 'Arm busy: another operation is running'
             response.state = self._cached_state()
             return response
@@ -266,7 +295,22 @@ class ArmNode(Node):
             if not 0 <= tolerance <= 50:
                 raise ValueError('tolerance must be 0..50')
 
-            current = self._read()
+            if keyboard:
+                if not 100 <= request.duration_ms <= 200:
+                    raise ValueError('Keyboard duration outside 100..200 ms')
+                # Consume only the last keyboard read, never a predicted goal.
+                # Age includes UART acquisition, ROS transport and Qt round trip.
+                sample, self._keyboard_sample = self._keyboard_sample, None
+                started = time.monotonic()
+                if sample and started - sample[0] < .09:
+                    current = sample[1]
+                else:
+                    with self._driver_lock:
+                        current = self.driver.read_positions_live()
+                    if time.monotonic() - started > .09:
+                        raise ValueError('Stale keyboard sample')
+            else:
+                current = self._read()
             goal = list(current)
             for servo_id, target in zip(ids, targets):
                 index = self.ids.index(servo_id)
@@ -274,6 +318,8 @@ class ArmNode(Node):
                 if not low <= target <= high:
                     raise ValueError('ID %d target %d outside %d..%d' % (
                         servo_id, target, low, high))
+                if keyboard and abs(target-current[index]) > min(100, request.duration_ms):
+                    raise ValueError('Keyboard delta exceeded')
                 goal[index] = target
             changed = {
                 servo_id: target for servo_id, target in zip(ids, targets)
@@ -282,8 +328,21 @@ class ArmNode(Node):
             if changed:
                 with self._driver_lock:
                     self.driver.send_targets(changed, int(request.duration_ms))
-                self._wait_complete(int(request.duration_ms))
-            actual = self._read()
+                if keyboard:
+                    # Sample during motion. The next bounded target can replace
+                    # this one before the servo decelerates to a full stop.
+                    # UART transmit already includes a 12 ms turnaround.
+                    # Spend the rest of the cycle measuring, not idling.
+                    time.sleep(min(.025, .00012 * request.duration_ms))
+                else:
+                    self._wait_complete(int(request.duration_ms))
+            if keyboard:
+                with self._driver_lock:
+                    sampled_at = time.monotonic()
+                    actual = self.driver.read_positions_live()
+                self._keyboard_sample = (sampled_at, list(actual))
+            else:
+                actual = self._read()
             self._update_cache(actual)
             response.state = self._publish_positions(actual)
             response.accepted = True
@@ -506,7 +565,177 @@ class ArmNode(Node):
         finally:
             self._end_operation()
 
+    def _serve_keys(self, listener):
+        peers = set()
+        try:
+            while not self._key_shutdown.is_set():
+                ready, _, _ = select.select([listener, *peers], [], [], .05)
+                for conn in ready:
+                    if conn is listener:
+                        peer, _ = listener.accept()
+                        uid = struct.unpack('3i', peer.getsockopt(
+                            socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+                        if uid != os.geteuid() or len(peers) >= 8:
+                            peer.close()
+                        else:
+                            peer.settimeout(.22)
+                            peers.add(peer)
+                        continue
+                    try:
+                        packet = conn.recv(128)
+                        if not packet:
+                            peers.remove(conn)
+                            conn.close()
+                            continue
+                        # A late heartbeat or STOP belongs to a completed hold.
+                        # Only an explicit START can begin another operation.
+                        if not packet.startswith(b'START '):
+                            continue
+                        try:
+                            self._hold_joint(conn, packet)
+                            reply = b'OK'
+                        except Exception as exc:
+                            reason = str(exc) or 'Joint control failed'
+                            self.get_logger().warning('Joint request: '+reason)
+                            reply = reason.encode()
+                        conn.sendall(reply)
+                    except OSError:
+                        peers.discard(conn)
+                        conn.close()
+        finally:
+            listener.close()
+            for peer in peers:
+                peer.close()
+
+    def _hold_joint(self, conn, packet):
+        _, axis, rate, deadline = packet.split()
+        sid, speed = int(axis), int(rate)
+        if not time.monotonic() < float(deadline) <= time.monotonic()+.221:
+            raise ValueError('按键已过期，未启动')
+        if sid not in self.ids or not 1 <= speed <= 1000:
+            raise ValueError('Invalid joint control')
+        if not self._begin_operation():
+            raise ValueError('Arm busy')
+        try:
+            with self._driver_lock:
+                self._drive_joint(conn, sid, speed)
+        finally:
+            self._end_operation()
+
+    def _stop_verified(self, sid):
+        # No motion retries. Only the stop packet may be sent again.
+        for attempt in range(3):
+            try:
+                self.driver.stop_joint(sid)
+                samples = []
+                for _ in range(3):
+                    time.sleep(.025)
+                    samples.append(self.driver.read_joint(sid))
+                if max(samples)-min(samples) <= 2:
+                    return
+                detail = str(samples)
+            except (ArmDriverError, OSError) as exc:
+                detail = str(exc)
+            self.get_logger().warning(
+                'ID %d STOP check %d: %s' % (sid, attempt+1, detail))
+        raise RuntimeError('ID %d 未确认停止，请立即检查并准备断电：%s' % (sid, detail))
+
+    def _drive_joint(self, conn, sid, speed):
+        idx = self.ids.index(sid)
+        low, high = self.driver.limits[idx]
+        direction = 0
+        expiry = time.monotonic() + .22
+        sample_at = 0.
+        count = failures = 0
+        last_good = time.monotonic()
+        active = False
+        try:
+            while not self._key_shutdown.is_set():
+                now = time.monotonic()
+                if now >= expiry:
+                    raise ValueError('Keyboard heartbeat expired')
+                timeout = min(.003, expiry-now)
+                if select.select([conn], [], [], timeout)[0]:
+                    packet = conn.recv(64)
+                    if not packet or packet == b'STOP':
+                        return
+                    key, stamp = packet.split()
+                    deadline = float(stamp)
+                    if not now < deadline <= time.monotonic()+.221:
+                        raise ValueError('Expired control state')
+                    expiry = deadline
+                    sign = {b'A': -1, b'D': 1}[key]
+                    if sign != direction:
+                        if active:
+                            active = False
+                            self._stop_verified(sid)
+                        direction = sign
+                        failures = 0
+                        last_good = time.monotonic()
+                        sample_at = 0.
+                    continue  # drain release/reversal before writing
+                if not direction:
+                    continue
+                now = time.monotonic()
+                if active and now-last_good >= .2:
+                    raise ValueError('ID %d 反馈超过 200 ms' % sid)
+                if active and now >= end_at:
+                    return
+                if now >= sample_at:
+                    try:
+                        pose = self.driver.read_positions_live()
+                    except ArmDriverError as exc:
+                        failures += 1
+                        if failures >= 2 or time.monotonic()-last_good >= .2:
+                            raise ValueError('ID %d 六轴回读失败：%s' % (sid, exc)) from exc
+                        sample_at = time.monotonic() + .005
+                        continue  # poll release before a single read-only retry
+                    if active and time.monotonic()-last_good >= .2:
+                        raise ValueError('ID %d 反馈超过 200 ms' % sid)
+                    failures = 0
+                    last_good = time.monotonic()
+                    actual = pose[idx]
+                    if not low <= actual <= high:
+                        raise ValueError('Joint outside limits')
+                    self._update_cache(pose)
+                    self._publish_positions(pose)
+                    sample_at = time.monotonic() + .045
+                    if active and (target-actual)*direction <= 0:
+                        return
+                    if not active or (actual-progress)*direction >= 3:
+                        progress, since = actual, now
+                    elif now-since > max(1.2,4/speed):
+                        raise ValueError('关节未持续移动，已停止')
+                    continue  # recheck release after UART read
+                if active or failures:
+                    continue
+                # One finite move per direction, limited by the axis bounds
+                # and the servo protocol's maximum duration of 30 seconds.
+                bound = high if direction > 0 else low
+                gap = min(abs(bound-actual), 30*speed)
+                if not gap:
+                    return
+                target = actual + direction*gap
+                duration = max(100, (1000*gap+speed-1)//speed)
+                if time.monotonic() >= expiry or self._key_shutdown.is_set():
+                    return
+                active = True
+                dispatched = time.monotonic()
+                self.driver.send_targets({sid: target}, duration)
+                count += 1
+                end_at = dispatched + duration/1000
+                sample_at = dispatched + .045
+        finally:
+            if active:
+                self._stop_verified(sid)
+                self.get_logger().info(
+                    'Joint ID=%d speed=%d sent=%d' % (sid, speed, count))
+
     def shutdown_driver(self):
+        self._key_shutdown.set()
+        if self._key_thread:
+            self._key_thread.join()
+
         if getattr(self, '_action', None) is not None:
             self._action.destroy()
             self._action = None

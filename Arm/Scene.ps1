@@ -69,7 +69,7 @@ function Set-Sequence([string]$data=''){
   $log.Text='单步幅度为相对位移，正数增加脉冲，负数减少脉冲。'
   return
  }
- $script:initial=[double[]]@(875,700,15,215,500,500)
+ $script:initial=[double[]]@(500,700,15,215,500,500)
  $label='原厂参考 · 仅模拟，未套用示教点'
  $previousPose=$script:initial
  if($data -match '(?m)^NOW\s+([\d ]+)'){
@@ -127,7 +127,7 @@ function Set-Sequence([string]$data=''){
  $sourceLabel.Text="$label   /   $($script:frames.Count) 帧"
  if(!$data){
   $log.Text="OFFLINE    /    $($choice.Text)    ·    模拟目标`n`n   ms    ID1  ID2  ID3  ID4  ID5 ID10`n"
-  if($choice.SelectedIndex -eq 0){$log.Text="原厂终点 · 实机 ID 1 / 2 / 3 / 4 / 5 / 7`nFINAL     500 215 15 700 875 500";$sourceLabel.Text="原厂终点示意 · 连接后可预览完整轨迹"}
+  if($choice.SelectedIndex -eq 0){$log.Text="原厂终点 · 实机 ID 1 / 2 / 3 / 4 / 5 / 7`nFINAL     500 215 15 700 500 500";$sourceLabel.Text="原厂终点示意 · 连接后可预览完整轨迹"}
   if($choice.SelectedIndex -eq 6){$log.Text="示教准备位 · ID 1/2/3/4/5/7`n"+($ready -join ' ')}
   if($choice.SelectedIndex -eq 5){$log.Text=$log.Text.Replace("ID10","ID 7");$sourceLabel.Text="离线单步示意"}
   if($choice.SelectedIndex -notin 0,6){foreach($r in $script:frames){$log.AppendText(('{0,5}  {1,5}{2,5}{3,5}{4,5}{5,5}{6,5}' -f [object[]]$r)+"`n")}}

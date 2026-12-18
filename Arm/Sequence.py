@@ -19,7 +19,7 @@ def trajectory(cfg,start,limits):
  def check(v):
   if any(not lo<=x<=hi for x,(lo,hi) in zip(v,limits)):raise ValueError('Outside servo limits')
  if name=='factory_ready':
-  if len(factory)!=1 or factory[0]!=[1000,500,215,15,700,875,500]:
+  if len(factory)!=1 or factory[0]!=[1000,500,215,15,700,500,500]:
    raise ValueError('Factory pose mismatch')
   end=factory[0][1:]
   check(start);check(end)

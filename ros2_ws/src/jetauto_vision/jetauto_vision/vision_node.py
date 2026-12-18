@@ -36,6 +36,13 @@ class VisionNode(Node):
         self.declare_parameter('grasp_u', 320.0)
         self.declare_parameter('grasp_v', 240.0)
         self.declare_parameter('grasp_tolerance_px', 35.0)
+        self.high_gripper_view = False
+        if self.declare_parameter('filter_gripper_chassis', False).value:
+            from jetauto_arm_interfaces.msg import ArmState
+            from rclpy.qos import qos_profile_sensor_data
+            self.high_gripper_view = True
+            self.arm_sub = self.create_subscription(
+                ArmState, '/arm/state', self._arm_pose, qos_profile_sensor_data)
         self.bridge = CvBridge()
         self.publisher = self.create_publisher(
             VisionTarget, str(self.get_parameter('target_topic').value), 5)
@@ -50,6 +57,18 @@ class VisionNode(Node):
         self.stable = 0
         self.frame_count = 0
         self.last_debug_time = 0.0
+
+    def _arm_pose(self, state):
+        if not state.online:
+            return
+        pose = dict(zip(state.servo_ids, state.positions))
+        if 3 not in pose or 4 not in pose:
+            return
+        high = pose[3] <= 110 and pose[4] >= 500
+        if high != self.high_gripper_view:
+            self.high_gripper_view = high
+            self.last_color = ''
+            self.stable = 0
 
     def _image_callback(self, message):
         try:
@@ -73,7 +92,7 @@ class VisionNode(Node):
             min_fill=float(self.get_parameter('min_fill').value),
             min_dimension=int(self.get_parameter('min_dimension').value),
             enabled_colors=enabled,
-            roi=roi,
+            roi=roi, high_gripper_view=self.high_gripper_view,
             min_confidence=float(self.get_parameter('min_confidence').value),
             max_aspect=float(self.get_parameter('max_aspect').value),
         )

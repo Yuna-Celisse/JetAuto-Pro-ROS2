@@ -52,9 +52,11 @@ task_node:
     grasp_spatial_iterations: 2
     grasp_spatial_clearance_m: 0.045
     grasp_spatial_deadband_m: 0.0
-    grasp_approach_pose: [225, 208, 295, 264, 877, 499]
-    grasp_reference_pose: [225, 254, 284, 229, 877, 499]
-    grasp_reference_target: [0.0113294464, 0.2356823068, 0.0634817874]
+    # Front grasp: -375 pulses from the calibrated left view.
+    # Rotate the target -90 degrees about ID 5 at x=0.0251328065 m.
+    grasp_approach_pose: [225, 208, 295, 264, 502, 499]
+    grasp_reference_pose: [225, 254, 284, 229, 502, 499]
+    grasp_reference_target: [0.2608151133, 0.0138033601, 0.0634817874]
     grasp_point_gripper: [0.018, 0.0, 0.066]
     grasp_min_contact_pulse: 355
     grasp_held_min_area: 8000.0

@@ -46,10 +46,10 @@ def test_factory_ready_is_one_direct_frame():
         'name': 'factory_ready',
         'speed': 200,
         'points': {},
-        'factory': [[1000, 500, 215, 15, 700, 875, 500]],
+        'factory': [[1000, 500, 215, 15, 700, 500, 500]],
     }
     frames = trajectory(cfg, [608, 208, 15, 694, 867, 500], limits)
-    assert frames == [[540, 500, 215, 15, 700, 875, 500]]
+    assert frames == [[1835, 500, 215, 15, 700, 500, 500]]
 
 
 def test_pick_uses_original_factory_frames_from_current_pose():

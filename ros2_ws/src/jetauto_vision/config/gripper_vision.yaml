@@ -15,6 +15,7 @@ gripper_camera_node:
     frame_id: gripper_camera
 gripper_vision_node:
   ros__parameters:
+    filter_gripper_chassis: true
     image_topic: /vision/gripper/image_raw
     target_topic: /vision/gripper/target
     debug_image_topic: /vision/gripper/debug_image

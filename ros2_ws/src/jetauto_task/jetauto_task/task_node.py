@@ -4,6 +4,8 @@ The node never publishes movement unless motion is explicitly enabled.
 Alignment is additionally blocked when no chassis cmd_vel subscriber exists.
 """
 
+from concurrent.futures import Future, TimeoutError as DispatchTimeout
+from queue import Empty, SimpleQueue
 import json
 import os
 import threading
@@ -88,9 +90,9 @@ class TaskNode(Node):
             'grasp_spatial_iterations': 2,
             'grasp_spatial_clearance_m': 0.02,
             'grasp_spatial_deadband_m': 0.012,
-            'grasp_approach_pose': [200, 208, 295, 264, 877, 499],
-            'grasp_reference_pose': [200, 254, 284, 229, 877, 499],
-            'grasp_reference_target': [0.0113294464, 0.2356823068, 0.0634817874],
+            'grasp_approach_pose': [200, 208, 295, 264, 502, 499],
+            'grasp_reference_pose': [200, 254, 284, 229, 502, 499],
+            'grasp_reference_target': [0.2608151133, 0.0138033601, 0.0634817874],
             'grasp_point_gripper': [0.0056826457, 0.0118523587, 0.0626267426],
             'grasp_min_contact_pulse': 355,
             'grasp_held_min_area': 8000.0,
@@ -241,6 +243,10 @@ class TaskNode(Node):
         self.create_service(Trigger, '/sort/grasp', self._grasp_callback)
         self.arm_client = ActionClient(
             self, ExecuteTrajectory, '/arm/execute_trajectory')
+        # Both guard and ActionClient use the default mutually exclusive
+        # group. A response cannot run before its request is registered.
+        self._arm_requests = SimpleQueue()
+        self._arm_guard = self.create_guard_condition(self._dispatch_arm)
         self.state_client = self.create_client(GetArmState, '/arm/get_state')
         self.gripper_camera_client = self.create_client(
             SetBool, str(self.get_parameter('gripper_enable_service').value))
@@ -947,6 +953,11 @@ class TaskNode(Node):
                 '%s-iter%d' % (phase, iteration))
             next_target = self._wait_grasp_sample(
                 started, sample_timeout, min_stable=2)
+            if phase == 'high-coarse' and next_target is not None:
+                jump = ((next_target.u-target.u)**2 + (next_target.v-target.v)**2)**.5
+                if jump > 45:
+                    raise RuntimeError(
+                        'high target jumped %.1f px; refusing to follow a different object' % jump)
             if next_target is None:
                 self._guidance_log(
                     '%s target lost after correction %d; restoring pose %s' % (
@@ -1113,8 +1124,10 @@ class TaskNode(Node):
             if not solved.valid:
                 raise RuntimeError(
                     'spatial grasp-pose solve rejected: '
-                    'local error %.1f mm, tilt %.1f deg' % (
-                        solved.local_error_mm, solved.tilt_deg))
+                    'local error %.1f mm, tilt %.1f deg; target xyz=%s, '
+                    'check block location against reference %s' % (
+                        solved.local_error_mm, solved.tilt_deg,
+                        tuple(round(x, 4) for x in estimate.point), reference_target))
             goal = list(solved.pose)
             goal[0] = int(self.grasp_reference_pose[0])
             goal[5] = aligned_roll
@@ -1518,7 +1531,7 @@ class TaskNode(Node):
         current = [int(value) for value in state.positions]
         limits = list(zip(state.lower_limits, state.upper_limits))
         try:
-            factory_pick = self.factory['pick']
+            factory_pick = self.factory['grasp_front']
             if len(factory_pick) < 6:
                 raise ValueError('factory pick needs 6 frames')
             high_open = [int(value) for value in factory_pick[0][1:]]
@@ -1909,34 +1922,75 @@ class TaskNode(Node):
             self.arm_total = int(feedback.total_frames)
         self._publish_status()
 
+    def _dispatch_arm(self):
+        while True:
+            try:
+                pending, send = self._arm_requests.get_nowait()
+            except Empty:
+                return
+            if pending.set_running_or_notify_cancel():
+                try:
+                    pending.set_result(send())
+                except Exception as exc:
+                    pending.set_exception(exc)
+
+    def _arm_request(self, send):
+        # Called only by the task worker. Never spin a second executor.
+        pending = Future()
+        self._arm_requests.put((pending, send))
+        self._arm_guard.trigger()
+        try:
+            return pending.result(timeout=2.)
+        except DispatchTimeout:
+            pending.cancel()
+            raise RuntimeError('arm request dispatch timeout')
+
     def _execute_frames(
             self, frames, tolerance=3, allow_gripper_contact=False):
         if not self.arm_client.wait_for_server(timeout_sec=3.0):
             return None, 'arm action server unavailable'
         self.current_done.clear()
-        goal_future = self.arm_client.send_goal_async(
-            self._action_goal(frames, tolerance, allow_gripper_contact),
-            feedback_callback=self._on_feedback)
+        goal = self._action_goal(frames, tolerance, allow_gripper_contact)
+
+        def submit():
+            if self.stop_event.is_set():
+                return None
+            return self.arm_client.send_goal_async(
+                goal, feedback_callback=self._on_feedback)
+
+        goal_future = self._arm_request(submit)
+        if goal_future is None:
+            return None, 'stopped before arm goal submission'
         deadline = time.monotonic() + 5.0
         while not goal_future.done() and time.monotonic() < deadline:
-            if self.stop_event.is_set():
-                return None, 'stopped before arm goal accepted'
-            time.sleep(.02)
-        if not goal_future.done() or goal_future.result() is None:
-            return None, 'arm goal submission timeout'
+            time.sleep(.01)
+        if not goal_future.done():
+            def cancel_late(future):
+                handle = future.result()
+                if handle is not None and handle.accepted:
+                    handle.cancel_goal_async()
+            goal_future.add_done_callback(cancel_late)
+            return None, 'arm goal submission timeout; execution unknown, not resent'
         handle = goal_future.result()
-        if not handle.accepted:
+        if handle is None or not handle.accepted:
             return None, 'arm goal rejected'
         self.action_handle = handle
-        result_future = handle.get_result_async()
-        cancel_sent = False
-        while not result_future.done():
-            if self.stop_event.is_set() and not cancel_sent:
-                handle.cancel_goal_async()
-                cancel_sent = True
-            time.sleep(.02)
-        self.action_handle = None
-        return result_future.result().result, ''
+        try:
+            result_future = self._arm_request(handle.get_result_async)
+            deadline = time.monotonic() + sum(row[0] for row in frames)/1000 + 5 + len(frames)
+            cancel_sent = False
+            while not result_future.done():
+                if self.stop_event.is_set() and not cancel_sent:
+                    self._arm_request(handle.cancel_goal_async)
+                    cancel_sent = True
+                if time.monotonic() >= deadline:
+                    if not cancel_sent:
+                        self._arm_request(handle.cancel_goal_async)
+                    return None, 'arm result timeout; cancellation requested, not resent'
+                time.sleep(.02)
+            return result_future.result().result, ''
+        finally:
+            self.action_handle = None
 
     def _get_arm_state(self):
         if not self.state_client.wait_for_service(timeout_sec=3.0):

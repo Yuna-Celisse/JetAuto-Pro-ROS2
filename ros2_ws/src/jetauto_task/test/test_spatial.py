@@ -111,3 +111,22 @@ def test_grasp_pose_solver_follows_shifted_target(
     )
     assert result.valid
     assert abs(result.pose[4] - reference['pose'][4]) >= 10
+
+
+def test_front_grasp_entry_and_projection(calibration, reference):
+    import yaml
+    cfg = yaml.safe_load((ROOT/'config/task.yaml').read_text())['task_node']['ros__parameters']
+    factory = json.loads((ROOT/'config/factory-map.json').read_text())
+    front = factory['grasp_front']
+    assert len(front) == 6
+    for row, original in zip(front, factory['pick']):
+        assert row == original[:5] + [500] + original[6:]
+    high = front[0][1:]
+    measured = [520, 218, 14, 696, 502, 499]
+    error = lambda pose: max(abs(x-y) for x,y in zip(high[1:], pose[1:]))
+    assert error(measured) == 46
+    assert error(factory['pick'][0][1:]) > 80
+    assert cfg['grasp_approach_pose'][4] == cfg['grasp_reference_pose'][4] == 502
+    projected = ArmKinematics().project(
+        cfg['grasp_reference_pose'], cfg['grasp_reference_target'], calibration)
+    assert projected[:2] == pytest.approx(reference['image_uv'], abs=.2)

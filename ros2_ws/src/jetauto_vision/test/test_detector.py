@@ -35,3 +35,22 @@ def test_tiny_object_and_roi_are_rejected():
     assert detect_target(image) is None
     image2 = image_with_square((0, 0, 255))
     assert detect_target(image2, roi=(0, 0, 200, 480)) is None
+
+
+def test_high_gripper_ignores_larger_green_chassis():
+    image = np.full((240, 320, 3), 210, np.uint8)
+    green = (0, 120, 0)
+    cv2.rectangle(image, (72, 155), (264, 229), green, -1)
+    assert detect_target(image, max_aspect=5.5, min_confidence=.45, high_gripper_view=True) is None
+    cv2.rectangle(image, (122, 37), (182, 97), green, -1)
+    assert detect_target(image).v > 180
+    result = detect_target(image, max_aspect=5.5, min_confidence=.45, high_gripper_view=True)
+    assert (result.u, result.v) == (152, 67)
+
+
+def test_chassis_fragments_and_close_up_are_pose_dependent():
+    for x,y,w,h in [(105,205,95,34), (60,118,180,52), (117,130,72,109)]:
+        image = np.zeros((240, 320, 3), np.uint8)
+        cv2.rectangle(image, (x,y), (x+w,y+h), (0,150,0), -1)
+        assert detect_target(image, max_aspect=5.5, min_confidence=.45, high_gripper_view=True) is None
+        assert detect_target(image, max_aspect=5.5, min_confidence=.45) is not None

@@ -3,7 +3,7 @@
 import math
 
 SERVO_IDS = (1, 2, 3, 4, 5, 7)
-VALID_SPEEDS = (50, 70, 100, 150, 200)
+VALID_SPEEDS = range(1, 1001)
 FACTORY_PICK_TOLERANCE = 30
 GRIPPER_CONTACT_MIN_TRAVEL = 4
 GRIPPER_CONTACT_MIN_SHORTFALL = 2
@@ -38,7 +38,7 @@ def trajectory(cfg, start, limits):
     speed = cfg['speed']
     points = cfg['points']
     factory = cfg['factory']
-    if speed not in VALID_SPEEDS:
+    if type(speed) is not int or speed not in VALID_SPEEDS:
         raise ValueError('Invalid speed')
 
     def point(key):
@@ -58,7 +58,7 @@ def trajectory(cfg, start, limits):
             raise ValueError('Outside servo limits')
 
     if name == 'factory_ready':
-        if len(factory) != 1 or factory[0] != [1000, 500, 215, 15, 700, 875, 500]:
+        if len(factory) != 1 or factory[0] != [1000, 500, 215, 15, 700, 500, 500]:
             raise ValueError('Factory pose mismatch')
         end = factory[0][1:]
         check(start)
@@ -66,7 +66,10 @@ def trajectory(cfg, start, limits):
         gap = distance(start, end)
         if gap <= 3:
             raise ValueError('Already at factory reference')
-        return [[max(300, (gap * 1000 + speed - 1) // speed)] + end]
+        duration = max(300, (gap * 1000 + speed - 1) // speed)
+        if duration > 30000:
+            raise ValueError('Frame exceeds 30 s; increase speed')
+        return [[duration] + end]
 
     if name == 'pick':
         if len(factory) != 6:

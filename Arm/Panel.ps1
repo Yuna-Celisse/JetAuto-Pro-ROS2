@@ -188,7 +188,7 @@ function Start-PanelRequest($mode,[switch]$Direct){
  }
  if($mode -eq 'preview' -and $i -ne 5){
   $cfg=@{name=$name;speed=(Get-JogSpeed);points=(Get-Content $pathPoints -Raw|ConvertFrom-Json);factory=(Get-Content "$PSScriptRoot\factory-map.json" -Raw|ConvertFrom-Json).$name}
-  if($i -eq 0){$cfg.name="factory_ready"}
+  if($i -eq 0){$cfg.name="factory_ready";$cfg.factory=(Get-Content "$PSScriptRoot\factory-map.json" -Raw|ConvertFrom-Json).factory_ready}
   $cfg|Add-Member NoteProperty tolerance $(if($name -eq 'pick'){30}else{3})
   $cfg|Add-Member NoteProperty allow_gripper_contact ($name -eq 'pick')
   $encodedPlan=Encode-Plan $cfg

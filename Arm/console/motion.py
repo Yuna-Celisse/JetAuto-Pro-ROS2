@@ -18,9 +18,9 @@ def encode(obj):
 
 
 def preview(name, speed):
-    key = 'pick_init' if name == 'factory_ready' else name
+    # Ready faces the chassis front independently of the pick sequence.
     return 'preview ' + encode(dict(name=name, speed=speed, points=read('points.json'),
-        factory=read('factory-map.json')[key], tolerance=30 if name == 'pick' else 3,
+        factory=read('factory-map.json')[name], tolerance=30 if name == 'pick' else 3,
         allow_gripper_contact=name == 'pick'))
 
 

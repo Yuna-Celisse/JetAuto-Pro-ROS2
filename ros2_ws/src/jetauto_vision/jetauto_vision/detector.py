@@ -33,7 +33,7 @@ class Detection:
 def detect_target(image, min_area=250.0, max_area_fraction=0.45,
                   min_fill=0.30, min_dimension=10,
                   enabled_colors=None, roi=None, min_confidence=0.70,
-                  max_aspect=3.0):
+                  max_aspect=3.0, high_gripper_view=False):
     """Return the largest valid red/green/blue block in BGR image."""
     if image is None or len(image.shape) != 3:
         return None
@@ -83,6 +83,13 @@ def detect_target(image, min_area=250.0, max_area_fraction=0.45,
                 continue
             cx = moments['m10'] / moments['m00'] + x0
             cy = moments['m01'] / moments['m00'] + y0
+            # At the front high pose the green chassis enters from below.
+            # Filter each full contour before ranking, never crop a large
+            # chassis panel into a plausible smaller block.
+            if high_gripper_view and color == 'green' and (
+                    cy >= height * .75 or bw >= width * .47
+                    or by + y0 + bh >= height - 2):
+                continue
             candidate = Detection(
                 color=color,
                 u=float(cx),

@@ -30,6 +30,11 @@ def move_packet(servo_id, position, duration_ms):
     return bytes([85, 85]) + body + bytes([255 - (sum(body) & 255)])
 
 
+def stop_packet(servo_id):
+    body = struct.pack('<BBB', int(servo_id), 3, 12)
+    return b'UU' + body + bytes([255 - (sum(body) & 255)])
+
+
 def load_packet(servo_id, enable=True):
     """SERIAL_SERVO_LOAD_OR_UNLOAD_WRITE (31); 1 enables servo torque."""
     body = struct.pack('<BBBB', int(servo_id), 4, 31, 1 if enable else 0)
@@ -65,6 +70,9 @@ class MockArm:
     def read_positions_live(self):
         return list(self.positions)
 
+    def read_joint(self, sid):
+        return self.positions[self.ids.index(sid)]
+
     def read_load_states(self):
         return {servo_id: 1 for servo_id in self.ids}
 
@@ -81,6 +89,10 @@ class MockArm:
         self.sent.append((int(duration_ms), dict(targets)))
         for servo_id, position in targets.items():
             self.positions[self.ids.index(servo_id)] = int(position)
+
+
+    def stop_joint(self, servo_id):
+        self.sent.append((0, {servo_id: None}))
 
 
 class ArmUart:
@@ -271,6 +283,11 @@ class ArmUart:
         self._last_positions = list(positions)
         return positions
 
+    def read_joint(self, sid):
+        if not self._opened or sid not in self.ids:
+            raise ArmDriverError('Invalid joint read')
+        return self._read_pose(28, channels=(sid,), samples_required=1, max_attempts=4)[0]
+
     def _read_single_byte(self, servo_id, command, attempts=12):
         if self._serial is None or self._tx is None or self._rx is None:
             raise ArmDriverError('UART is not open')
@@ -400,6 +417,11 @@ class ArmUart:
                 self.write_voltage_limit(servo_id, max(4500, low), high_mv)
                 changes.append((servo_id, high, int(high_mv)))
         return changes
+
+    def stop_joint(self, servo_id):
+        if not self._opened or servo_id not in self.ids:
+            raise ArmDriverError('Invalid joint stop')
+        self._write_packets(stop_packet(servo_id))
 
     def _write_packets(self, packets):
         if not packets:
