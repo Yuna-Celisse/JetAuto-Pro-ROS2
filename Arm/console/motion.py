@@ -3,7 +3,7 @@ import json
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 IDS = (1, 2, 3, 4, 5, 7)
 ACTIONS = ('factory_ready', 'pick', 'place_left', 'place_center', 'place_right', 'pick_init')
 POINTS = 'ready open hold pickHigh pickLow leftHigh leftLow centerHigh centerLow rightHigh rightLow'.split()

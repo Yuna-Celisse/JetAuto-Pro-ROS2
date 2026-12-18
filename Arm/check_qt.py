@@ -1,6 +1,6 @@
 import time
-import motion as m
-import console_qt as ui
+from console import motion as m
+from console import console_qt as ui
 
 app = ui.QApplication([])
 w = ui.Console()

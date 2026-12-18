@@ -5,7 +5,7 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtOpenGL import QOpenGLFunctions_2_1
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
-import motion
+from . import motion
 
 # STL stem, local Z translation (m), servo ID, material
 LINKS = [
