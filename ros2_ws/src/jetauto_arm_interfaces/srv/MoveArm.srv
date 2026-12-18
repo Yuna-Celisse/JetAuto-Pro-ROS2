@@ -1,0 +1,10 @@
+# Synchronous absolute move. All targets are validated before dispatch.
+uint16[] servo_ids
+uint16[] positions
+uint32 duration_ms
+uint16 tolerance
+---
+bool accepted
+bool in_tolerance
+string message
+jetauto_arm_interfaces/ArmState state

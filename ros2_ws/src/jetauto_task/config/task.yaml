@@ -1,0 +1,84 @@
+task_node:
+  ros__parameters:
+    target_topic: /vision/target
+    grasp_target_topic: /vision/gripper/target
+    cmd_vel_topic: /controller/cmd_vel
+    require_chassis_subscriber: true
+    # Full autonomous sort remains disabled. Explicit /sort/grasp performs a
+    # gripper-camera recognition and factory-pick cycle only.
+    enable_motion: false
+    arm_backend: ros
+    enabled_colors: [red, green, blue]
+    grasp_colors: [green]
+    # Calibrate these for the final arm observation pose and camera mount.
+    # 320x240 search-camera values. Re-measure after the observation pose is calibrated.
+    grasp_u: 160.0
+    grasp_v: 120.0
+    grasp_area: 3000.0
+    tolerance_u: 9.0
+    tolerance_v: 9.0
+    tolerance_area: 0.12
+    # Factory low pose reference: the block top face sits low in the frame
+    # between the two jaws. This is used only by the pixel fallback.
+    gripper_grasp_u: 151.0
+    gripper_grasp_v: 167.0
+    gripper_approach_u: 150.0
+    gripper_approach_v: 112.0
+    gripper_grasp_area: 9740.0
+    gripper_tolerance_u: 18.0
+    gripper_tolerance_v: 18.0
+    gripper_tolerance_area: 0.50
+    grasp_detect_timeout: 12.0
+    grasp_guidance_tolerance_px: 5.0
+    grasp_coarse_tolerance_px: 12.0
+    grasp_guidance_probe_pulses: 20
+    grasp_guidance_max_step: 12
+    grasp_low_probe_pulses: 8
+    grasp_low_max_step: 6
+    grasp_guidance_max_iterations: 6
+    grasp_guidance_speed: 80.0
+    grasp_guidance_min_duration_ms: 220
+    grasp_guidance_arm_tolerance: 10
+    grasp_descent_steps: 5
+    grasp_lift_steps: 3
+    grasp_sample_timeout: 1.0
+    grasp_settle_time: 0.12
+    camera_calibration_file: ''
+    grasp_spatial_enabled: true
+    grasp_spatial_min_views: 4
+    grasp_spatial_max_rms_px: 8.0
+    grasp_spatial_min_ray_angle_deg: 0.8
+    grasp_spatial_tolerance_mm: 12.0
+    grasp_spatial_iterations: 2
+    grasp_spatial_clearance_m: 0.045
+    grasp_spatial_deadband_m: 0.0
+    grasp_approach_pose: [225, 208, 295, 264, 877, 499]
+    grasp_reference_pose: [225, 254, 284, 229, 877, 499]
+    grasp_reference_target: [0.0113294464, 0.2356823068, 0.0634817874]
+    grasp_point_gripper: [0.018, 0.0, 0.066]
+    grasp_min_contact_pulse: 355
+    grasp_held_min_area: 8000.0
+    grasp_reference_image_u: 151.0
+    grasp_reference_image_v: 160.0
+    grasp_view_tolerance_px: 22.0
+    grasp_view_probe_pulses: 10
+    grasp_view_max_iterations: 4
+    grasp_log_file: /tmp/jetauto_grasp_latest.log
+    max_linear_x: 0.03
+    max_linear_y: 0.03
+    max_angular_z: 0.0
+    gain_u: 0.00110
+    gain_area: 0.08
+    gain_v: 0.03
+    lateral_sign: -1.0
+    forward_sign: -1.0
+    target_timeout: 0.25
+    align_timeout: 12.0
+    stable_required: 5
+    settle_time: 0.5
+    settle_frames: 3
+    control_period: 0.05
+    gripper_enable_service: /vision/gripper/set_enabled
+    gripper_camera_start_timeout: 8.0
+    arm_speed: 200
+    bin_map: [red:place_left, green:place_center, blue:place_right]

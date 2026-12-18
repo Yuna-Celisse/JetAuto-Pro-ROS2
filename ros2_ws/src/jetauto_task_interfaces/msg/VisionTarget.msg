@@ -1,0 +1,12 @@
+builtin_interfaces/Time stamp
+bool valid
+string color
+uint32 frame_width
+uint32 frame_height
+float64 u
+float64 v
+float64 width
+float64 height
+float64 area
+float64 confidence
+uint32 stable_frames

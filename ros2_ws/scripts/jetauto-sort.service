@@ -1,0 +1,15 @@
+[Unit]
+Description=JetAuto Pro vision and autonomous sorting task
+After=docker.service jetauto-arm.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/home/jetauto/ros2_arm/run_sort_nodes.sh
+ExecStop=/home/jetauto/ros2_arm/stop_sort_nodes.sh
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

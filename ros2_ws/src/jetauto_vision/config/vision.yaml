@@ -1,0 +1,37 @@
+camera_node:
+  ros__parameters:
+    video_device: /dev/video0
+    width: 320
+    height: 240
+    fps: 15.0
+    pixel_format: YUYV
+    capture_backend: bridge
+    bridge_host: 127.0.0.1
+    bridge_port: 8765
+    start_enabled: true
+    enable_service: ''
+    stats_period: 10.0
+    topic: /vision/image_raw
+    frame_id: depth_camera_color
+vision_node:
+  ros__parameters:
+    image_topic: /vision/image_raw
+    target_topic: /vision/target
+    debug_image_topic: /vision/debug_image
+    publish_debug_image: true
+    debug_fps: 2.0
+    min_area: 60.0
+    max_area_fraction: 0.45
+    min_fill: 0.30
+    min_dimension: 6
+    min_confidence: 0.70
+    stable_distance_px: 18.0
+    enabled_colors: [red, green, blue]
+    roi_x_min: 0
+    roi_y_min: 0
+    roi_x_max: 320
+    # Exclude the green chassis/self-occlusion in the current fixed camera pose.
+    roi_y_max: 160
+    grasp_u: 160.0
+    grasp_v: 120.0
+    grasp_tolerance_px: 18.0

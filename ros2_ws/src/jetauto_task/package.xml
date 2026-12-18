@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>jetauto_task</name>
+  <version>0.1.0</version>
+  <description>Autonomous visual alignment and pick/place state machine.</description>
+  <maintainer email="jetauto-arm@example.com">JetAuto Arm Course Project</maintainer>
+  <license>MIT</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>jetauto_task_interfaces</exec_depend>
+  <exec_depend>jetauto_arm_interfaces</exec_depend>
+  <exec_depend>jetauto_arm</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

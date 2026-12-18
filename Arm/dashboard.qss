@@ -1,0 +1,21 @@
+QWidget {font:14px "Microsoft YaHei UI"; color:#dfe9f5;background:#0c131e}
+QGroupBox {background:#141f30;border:1px solid #263649;border-radius:12px;margin-top:0px;padding:35px 9px 7px;font:bold 16px "Microsoft YaHei UI"}
+QGroupBox::title {subcontrol-origin:padding;subcontrol-position:top left;left:15px;top:11px;color:#f2f6fb}
+QLabel,QCheckBox,QGroupBox QWidget {background:transparent}
+QLabel {color:#a4b8cf}
+QLabel#status,QLabel#value {color:#53e4c0;font:bold 15px "Microsoft YaHei UI"}
+QLabel#status {padding:0 12px}
+QPushButton,QComboBox,QSpinBox,QGroupBox QPushButton,QGroupBox QComboBox,QGroupBox QSpinBox {background:#22334a;border:1px solid #344861;border-radius:7px;padding:4px 8px;min-height:19px}
+QComboBox QAbstractItemView {background:#213249;selection-background-color:#14685f}
+QPushButton:hover,QGroupBox QPushButton:hover {background:#314a68}
+QPushButton:pressed,QGroupBox QPushButton:pressed {background:#136c64}
+QPushButton#primary {background:#36d6b3;color:#092422;font-weight:bold;border:none}
+QPushButton#stop {background:#9f3344;color:white;border:1px solid #cb4b5b}
+QWidget:disabled {color:#798ca5}
+QProgressBar {background:#293c52;border:0;border-radius:3px}
+QProgressBar::chunk {background:#43d2b4;border-radius:3px}
+QPlainTextEdit,QTableWidget,QLabel#video {background:#080f1a;border:none;border-radius:7px;gridline-color:#223348;alternate-background-color:#162538}
+QHeaderView::section {background:#223249;color:#bacfe5;padding:5px;border:0}
+QPlainTextEdit {padding:6px;color:#a1d7ce}
+
+QPushButton#execute:enabled {background:#f5b854;color:#241706;font-weight:bold;border:1px solid #ffcc79}

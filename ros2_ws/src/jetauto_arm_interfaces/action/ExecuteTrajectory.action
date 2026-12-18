@@ -1,0 +1,18 @@
+# Absolute target frames, executed sequentially with endpoint verification.
+jetauto_arm_interfaces/ArmFrame[] frames
+uint16 tolerance
+# Ignore ID1 endpoint error while closing/holding against an object. Limits still apply.
+bool allow_gripper_contact
+---
+bool success
+bool canceled
+string message
+uint16[] final_positions
+---
+uint32 current_frame
+uint32 total_frames
+# dispatched | live | actual | recheck | fault
+string phase
+uint16[] target_positions
+uint16[] actual_positions
+int16[] errors

@@ -1,0 +1,4 @@
+---
+bool success
+string message
+jetauto_arm_interfaces/ArmState state

@@ -1,0 +1,12 @@
+uint16 servo_id
+int32 delta
+uint16 speed_pps
+uint16 min_duration_ms
+uint16 tolerance
+---
+bool accepted
+bool in_tolerance
+string message
+uint16 target
+int32 tracking_error
+jetauto_arm_interfaces/ArmState state

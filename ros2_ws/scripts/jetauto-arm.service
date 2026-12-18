@@ -1,0 +1,15 @@
+[Unit]
+Description=JetAuto Pro arm ROS 2 driver
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/home/jetauto/ros2_arm/run_arm_node.sh
+ExecStop=/home/jetauto/ros2_arm/stop_arm_node.sh
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=12
+
+[Install]
+WantedBy=multi-user.target

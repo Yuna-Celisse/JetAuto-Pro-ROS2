@@ -1,0 +1,15 @@
+[Unit]
+Description=JetAuto Pro legacy I2C encoder-motor chassis driver
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/home/jetauto/ros2_arm/run_chassis_i2c.sh
+ExecStop=/home/jetauto/ros2_arm/stop_chassis_i2c.sh
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

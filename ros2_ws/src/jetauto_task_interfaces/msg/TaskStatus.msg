@@ -1,0 +1,11 @@
+builtin_interfaces/Time stamp
+bool active
+string state
+string color
+string message
+uint32 stable_frames
+float64 error_u
+float64 error_v
+float64 area_error
+uint32 arm_frame
+uint32 arm_total_frames

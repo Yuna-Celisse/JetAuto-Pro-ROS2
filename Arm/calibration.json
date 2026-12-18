@@ -1,0 +1,56 @@
+[
+  {
+    "id": 1,
+    "min": 0,
+    "max": 700,
+    "a": null,
+    "va": null,
+    "b": null,
+    "vb": null
+  },
+  {
+    "id": 2,
+    "min": 0,
+    "max": 1000,
+    "a": null,
+    "va": null,
+    "b": null,
+    "vb": null
+  },
+  {
+    "id": 3,
+    "min": 0,
+    "max": 1000,
+    "a": null,
+    "va": null,
+    "b": null,
+    "vb": null
+  },
+  {
+    "id": 4,
+    "min": 0,
+    "max": 1000,
+    "a": null,
+    "va": null,
+    "b": null,
+    "vb": null
+  },
+  {
+    "id": 5,
+    "min": 0,
+    "max": 1000,
+    "a": null,
+    "va": null,
+    "b": null,
+    "vb": null
+  },
+  {
+    "id": 7,
+    "min": 0,
+    "max": 1000,
+    "a": null,
+    "va": null,
+    "b": null,
+    "vb": null
+  }
+]

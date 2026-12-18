@@ -1,0 +1,19 @@
+jetauto_chassis_i2c:
+  ros__parameters:
+    i2c_port: 1
+    address: 52
+    motor_type: 3
+    a_mm: 103.0
+    b_mm: 97.0
+    wheel_diameter_mm: 96.5
+    pulse_per_cycle: 4320.0
+    go_factor: 0.90
+    turn_factor: 0.93
+    cmd_timeout: 0.5
+    telemetry_period: 0.1
+    forward_kp: 0.08
+    forward_max_speed: 12.0
+    forward_tolerance: 2
+    forward_poll_period: 0.02
+    forward_settle_time: 0.2
+    forward_timeout: 12.0

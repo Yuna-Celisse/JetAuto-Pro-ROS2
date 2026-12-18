@@ -1,0 +1,14 @@
+arm_node:
+  ros__parameters:
+    servo_ids: [1, 2, 3, 4, 5, 7]
+    # Absolute pulse bounds. These are servo-safe bounds, not collision limits.
+    soft_limits: [0, 700, 0, 1000, 0, 1000, 0, 1000, 0, 1000, 0, 1000]
+    port: /dev/ttyTHS1
+    baudrate: 115200
+    state_rate_hz: 1.0
+    settle_ms: 250
+    cancel_grace_ms: 80
+    tracking_tolerance: 3
+    live_feedback_hz: 10.0
+    manage_getty: false
+    mock: false
