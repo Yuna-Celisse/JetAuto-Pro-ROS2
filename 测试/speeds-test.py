@@ -18,6 +18,15 @@ for jog_speed in [50,70,100,150,200]:
   assert len(sent)==1 and int.from_bytes(sent[0][7:9],'little')==ms
  for name in lib:
   rows=trajectory(dict(speed=jog_speed,points=points,name=name,factory=lib[name]),pose(500 if name=='pick_init' else 200),limits)
-  assert rows[0 if name.startswith('pick') else 2][0]==ms
-  if name=='pick':assert rows[2][0]==rows[4][0]==200
+  if name=='pick':
+   previous=pose(200)
+   assert len(rows)==len(lib[name])==6
+   for frame, original in zip(rows,lib[name]):
+    goal=original[1:]
+    gap=max(abs(a-b) for a,b in zip(previous,goal))
+    expected=max(200,(1000*gap+jog_speed-1)//jog_speed) if gap else original[0]
+    assert frame==[expected]+goal
+    previous=goal
+  else:
+   assert rows[0 if name=='pick_init' else 2][0]==ms
  print('PASS',jog_speed,ms)
