@@ -10,7 +10,7 @@ from jetauto_arm.uart_driver import MockArm, stop_packet, ArmDriverError
 assert stop_packet(4)==bytes.fromhex('55 55 04 03 0c ec')
 # No ROS 2 installation required on Windows.
 module = ast.parse((root/'jetauto_arm/arm_node.py').read_text('utf8'))
-methods = [n for n in ast.walk(module) if isinstance(n,ast.FunctionDef) and n.name in ("_drive_joint","_stop_verified")]
+methods = [n for n in ast.walk(module) if isinstance(n,ast.FunctionDef) and n.name in ("_drive_joint","_stop_verified","_drive_level","_hold_joint")]
 exec(compile(ast.Module(body=methods,type_ignores=[]),'arm_node.py','exec'))
 
 
@@ -84,3 +84,166 @@ assert simulate(events.copy(),200,bad=(1,2),fault='回读失败')==[]
 assert simulate(events.copy(),200,unstable=3)==[(2500,1000),stop,stop]
 assert simulate(events.copy(),200,unstable=9,fault='未确认停止')==[(2500,1000),stop,stop,stop]
 print('Transient read, sustained failure, STOP retry and unconfirmed stop OK')
+
+
+def level(case):
+    global select,time
+    clock = [0.]
+    time = NS(monotonic=lambda:clock[0],sleep=lambda delay:clock.__setitem__(0,clock[0]+delay))
+    events = [(i*.06,b'H') for i in range(30)]
+    if case=='expired':
+        events = events[:1]
+    elif case in ('release','early','disconnect'):
+        events = [(0,b'H'),(0 if case=='early' else .12,b'' if case=='disconnect' else b'STOP')]
+    def poll(r,w,x,timeout):
+        clock[0]+=timeout
+        return ([1] if events and events[0][0]<=clock[0] else [],[],[])
+    select = NS(select=poll)
+    def receive(size):
+        stamp,key = events.pop(0)
+        return key+b' '+str(stamp+.22).encode() if key==b'H' else key
+    initial = [468,296,267,384,502,500]
+    targets = {2:425,3:250,4:450}
+    driver = MockArm(initial=initial)
+    def send(goal,ms):
+        driver.sent.append((ms,goal))
+        driver.start = clock[0]
+    driver.send_targets = send
+    def read():
+        if driver.sent and len(driver.sent)==1:
+            t = min(1,(clock[0]-driver.start)/.86)
+            if case=='bad' or (case=='retry' and not getattr(driver,'retried',False)):
+                driver.retried = True
+                raise ArmDriverError('bad sample')
+            for s,x in targets.items():
+                u = (-1 if case=='reverse' else 0 if case=='jam' else 1) if s==4 else 1
+                driver.positions[s-1] = initial[s-1]+round((x-initial[s-1])*t*u)
+            if case=='residual' and t>=.85:
+                driver.positions[1:4] = [421,251,441]
+        return driver.read_positions()
+    driver.read_positions_live = read
+    node = NS(ids=driver.ids,driver=driver,_key_shutdown=NS(is_set=lambda:False),
+              _update_cache=lambda p:None,_publish_positions=lambda p:None,
+              get_logger=lambda:NS(info=lambda msg:None,warning=lambda msg:None))
+    node._stop_verified = lambda s,done:_stop_verified(node,s,done)
+    failure = {'expired':'过期','reverse':'ID 4 偏离','jam':'ID 4 联动停滞','bad':'bad sample'}.get(case)
+    try:
+        result = _drive_level(node,NS(recv=receive),targets,150,.22)
+        assert not failure,case
+        assert bool(result)==(case in ('normal','retry','residual'))
+        if case=='residual':
+            assert result==b'LEVEL 468 421 251 441 502 500'
+    except (ValueError,ArmDriverError) as exc:
+        assert failure and failure in str(exc),(case,exc)
+    assert driver.sent==([] if case=='early' else [(860,targets)]+[(0,{s:None}) for s in targets]),driver.sent
+
+for case in ('normal','early','release','disconnect','expired','reverse','jam','bad','retry','residual'):
+    level(case)
+print('Level one batch, group STOP, reverse, stall, feedback and lease OK')
+
+# Exercise the exact socket request format and actual UART dispatch with no ROS.
+import math
+from contextlib import nullcontext
+from console import cartesian as ik
+
+
+def check_group(key, tilted=False):
+    global time,select
+    clock = [0.]
+    time = NS(monotonic=lambda:clock[0],sleep=lambda dt:clock.__setitem__(0,clock[0]+dt))
+    packets = [(key+' .22').encode()]
+    def poll(r,w,x,timeout):
+        clock[0] += timeout
+        return (r if packets else [],[],[])
+    select = NS(select=poll)
+    start = [468,487,186,402,500,499] if tilted else [468,420,251,442,502,499]
+    driver = MockArm(initial=start)
+    node = NS(ids=driver.ids,driver=driver,_key_shutdown=NS(is_set=lambda:False),
+              _update_cache=lambda p:None,_publish_positions=lambda p:None,
+              _driver_lock=nullcontext(),_begin_operation=lambda:True,_end_operation=lambda:None,
+              get_logger=lambda:NS(info=lambda msg:None,warning=lambda msg:None))
+    node._stop_verified = lambda s,done:_stop_verified(node,s,done)
+    node._drive_level = lambda *args:_drive_level(node,*args)
+    cal = ik.scales()
+    goal = ik.hold_target(start,key,5,150,cal)
+    packet = ' '.join(map(str,['START',key,150,.22,*goal[1:4],*start[1:4]]))
+    result = _hold_joint(node,NS(recv=lambda n:packets.pop(0)),packet.encode())
+    assert result.startswith(b'LEVEL ')
+    gap = max(abs(x-y) for x,y in zip(start,goal))
+    assert driver.sent==[((1000*gap+149)//150,dict(zip((2,3,4),goal[1:4])))]+[(0,{s:None}) for s in (2,3,4)]
+
+
+for key in ('W','S','Up','Down'):
+    check_group(key)
+    check_group(key,True)
+
+print('W/S/Up/Down: tilted moves OK')
+
+def continuous(key, mode):
+    global time,select
+    clock = [0.]
+    time = NS(monotonic=lambda:clock[0],sleep=lambda dt:clock.__setitem__(0,clock[0]+dt))
+    start = [468,425,250,450,500,499]
+    cal = ik.scales()
+    if key in ('Trim','H'):
+        start = [468,46,348,605,500,499]
+        path = [ik.wrist_level(start,cal,[(0,1000)]*6)]
+    else:
+        path = ik.hold_path(start,key,5,150,cal,lambda:True)
+    wrist = key in ('Trim','H')
+    assert len(path)==1 if wrist else len(path)>1
+    driver = MockArm(initial=start)
+    events = [(i*.06,(key+' '+str(i*.06+.22)).encode()) for i in range(500)]
+    if mode=='timeout':
+        events = events[:1]
+    def poll(r,w,x,timeout):
+        clock[0]+=timeout
+        return (r if events and events[0][0]<=clock[0] else [],[],[])
+    select = NS(select=poll)
+    def send(targets,ms):
+        driver.origin = driver.positions.copy()
+        driver.start = clock[0]
+        driver.sent.append((ms,targets))
+    def read():
+        if driver.sent and driver.sent[-1][0]:
+            ms,targets = driver.sent[-1]
+            f = min(1.,(clock[0]-driver.start)*1000/ms)
+            for s,target in targets.items():
+                x = driver.origin[s-1]
+                driver.positions[s-1]=round(x+f*(target-x))
+            if mode=='release' and f>=.86:
+                events.insert(0,(clock[0],b'STOP'))
+        return driver.read_positions()
+    driver.send_targets = send
+    driver.read_positions_live = read
+    node = NS(ids=driver.ids,driver=driver,_key_shutdown=NS(is_set=lambda:False),
+              _update_cache=lambda p:None,_publish_positions=lambda p:None,
+              _driver_lock=nullcontext(),_begin_operation=lambda:True,_end_operation=lambda:None,
+              get_logger=lambda:NS(info=lambda msg:None,warning=lambda msg:None))
+    node._stop_verified = lambda s,done:_stop_verified(node,s,done)
+    node._drive_level = lambda *args:_drive_level(node,*args)
+    payload = [path[0][1],*start[1:4]] if wrist else [*path[0][1:4],*start[1:4],*(x for q in path[1:] for x in q[1:4])]
+    packet = ' '.join(map(str,['START',key,100 if key=='Trim' else 150,.22,*payload])).encode()
+    try:
+        result = _hold_joint(node,NS(recv=lambda n:events.pop(0)[1]),packet)
+        assert mode!='timeout'
+        assert result.startswith(b'LEVEL ') if mode=='limit' else result==b'MOVED'
+    except ValueError as exc:
+        assert mode=='timeout' and '心跳' in str(exc),exc
+    expected = path if mode=='limit' else path[:1]
+    if wrist:
+        assert driver.sent[0][1]=={2:172}
+        assert driver.sent[1:]==[(0,{2:None})]
+        if mode=='limit':
+            assert ik.level_ok(ik.pitch_error(driver.positions,cal))
+        print(key,mode,'only ID 2 moved and stopped')
+        return
+    assert [q for ms,q in driver.sent[:-3]]==[dict(zip((2,3,4),p[1:4])) for p in expected],driver.sent
+    assert driver.sent[-3:]==[(0,{s:None}) for s in (2,3,4)]
+    print(key,mode,len(expected),'legs, one group STOP')
+
+
+for key in ('W','S','Up','Down','Trim','H'):
+    for mode in ('limit','release','timeout'):
+        continuous(key,mode)
+assert simulate([(i*.06,b'D') for i in range(38)]+[(2.28,b'STOP')],1,sid=5)==[(30000,530),(30000,560),(0,None)]

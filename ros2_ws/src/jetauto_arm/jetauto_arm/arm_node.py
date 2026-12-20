@@ -76,8 +76,13 @@ class ArmNode(Node):
         self._state_pub = self.create_publisher(ArmState, 'state', 10)
 
         self.driver.open()
-        with self._driver_lock:
-            self._last_positions = self.driver.read_positions()
+        try:
+            with self._driver_lock:
+                self._last_positions = self.driver.read_positions()
+        except BaseException:
+            # main() cannot close a node whose constructor never returned.
+            self.driver.close()
+            raise
         try:
             load_states = self.driver.read_load_states()
             self.get_logger().info(
@@ -296,8 +301,8 @@ class ArmNode(Node):
                 raise ValueError('tolerance must be 0..50')
 
             if keyboard:
-                if not 100 <= request.duration_ms <= 200:
-                    raise ValueError('Keyboard duration outside 100..200 ms')
+                if not 40 <= request.duration_ms <= 200:
+                    raise ValueError('Keyboard duration outside 40..200 ms')
                 # Consume only the last keyboard read, never a predicted goal.
                 # Age includes UART acquisition, ROS transport and Qt round trip.
                 sample, self._keyboard_sample = self._keyboard_sample, None
@@ -582,7 +587,7 @@ class ArmNode(Node):
                             peers.add(peer)
                         continue
                     try:
-                        packet = conn.recv(128)
+                        packet = conn.recv(16384)
                         if not packet:
                             peers.remove(conn)
                             conn.close()
@@ -592,8 +597,7 @@ class ArmNode(Node):
                         if not packet.startswith(b'START '):
                             continue
                         try:
-                            self._hold_joint(conn, packet)
-                            reply = b'OK'
+                            reply = self._hold_joint(conn, packet) or b'OK'
                         except Exception as exc:
                             reason = str(exc) or 'Joint control failed'
                             self.get_logger().warning('Joint request: '+reason)
@@ -608,25 +612,178 @@ class ArmNode(Node):
                 peer.close()
 
     def _hold_joint(self, conn, packet):
-        _, axis, rate, deadline = packet.split()
-        sid, speed = int(axis), int(rate)
+        _, axis, rate, deadline, *values = packet.split()
+        speed = int(rate)
+        linear = axis in (b'W',b'S',b'Up',b'Down')
+        wrist = axis in (b'H',b'Trim')
+        level = wrist or linear
+        sid = None if level else int(axis)
         if not time.monotonic() < float(deadline) <= time.monotonic()+.221:
             raise ValueError('按键已过期，未启动')
-        if sid not in self.ids or not 1 <= speed <= 1000:
+        expected = 6 if linear else 4 if wrist else 0
+        extra = len(values)-expected
+        if not 1 <= speed <= 1000 or extra<0 or extra%3 or (extra and not linear):
+            raise ValueError('Invalid joint control')
+        if not level and sid not in self.ids:
             raise ValueError('Invalid joint control')
         if not self._begin_operation():
             raise ValueError('Arm busy')
         try:
             with self._driver_lock:
-                self._drive_joint(conn, sid, speed)
+                if wrist:
+                    # Only the first value is a target. The other three
+                    # are the measured wrist/elbow/shoulder starting pose.
+                    return self._drive_level(conn,{2:int(values[0])},speed,float(deadline),
+                                             axis,tuple(map(int,values[1:])))
+                if linear:
+                    targets = dict(zip((2,3,4),map(int,values[:3])))
+                    guard = tuple(map(int,values[3:6]))
+                    following = [dict(zip((2,3,4),map(int,values[i:i+3]))) for i in range(6,len(values),3)]
+                    return self._drive_level(conn,targets,speed,float(deadline),axis,guard,following)
+                return self._drive_joint(conn, sid, speed)
         finally:
             self._end_operation()
 
-    def _stop_verified(self, sid):
+    def _drive_level(self, conn, targets, speed, expiry, command=b'H', guard=(), following=()):
+        # One write per planned interpolation, one STOP for the entire hold.
+        pending = list(reversed(following))
+        handoff = False
+        indices = {s:self.ids.index(s) for s in targets}
+        loads = self.driver.read_load_states()
+        for s,i in indices.items():
+            low, high = self.driver.limits[i]
+            if not low <= targets[s] <= high or loads[s]!=1 or any(not low<=q[s]<=high for q in pending):
+                raise ValueError(f'ID {s} 未使能或目标越限，未联动')
+        active = confirmed = False
+        pose = None
+        last_good = sample_at = time.monotonic()
+        failures = 0
+        try:
+            while not self._key_shutdown.is_set():
+                now = time.monotonic()
+                if now>=expiry:
+                    raise ValueError('联动心跳过期')
+                if select.select([conn],[],[],min(.003,expiry-now))[0]:
+                    packet = conn.recv(64)
+                    if packet==b'STOP' and active and guard:
+                        return b'MOVED'
+                    if not packet or packet==b'STOP':
+                        return
+                    key, stamp = packet.split()
+                    expiry = float(stamp)
+                    if key!=command or not now<expiry<=time.monotonic()+.221:
+                        raise ValueError('联动按键已过期')
+                    confirmed = True
+                    continue
+                if not confirmed:
+                    continue
+                if now-last_good>=.2:
+                    raise ValueError('联动反馈超过 200 ms')
+                if now>=sample_at and not handoff:
+                    try:
+                        pose = self.driver.read_positions_live()
+                    except ArmDriverError:
+                        failures += 1
+                        if failures>=2:
+                            raise
+                        sample_at = time.monotonic()+.005
+                        continue
+                    now = time.monotonic()
+                    if now-last_good>=.2:
+                        raise ValueError('联动反馈超过 200 ms')
+                    failures = 0
+                    last_good, sample_at = now, now+.04
+                    self._update_cache(pose)
+                    self._publish_positions(pose)
+                    errors = {s:abs(targets[s]-pose[i]) for s,i in indices.items()}
+                    if guard:
+                        delta = [pose[self.ids.index(s)]-x for s,x in zip((2,3,4),guard)]
+                        if not active and max(map(abs,delta))>3:
+                            raise ValueError('规划起点已变化，请重新按键')
+                    for s,i in indices.items():
+                        low, high = self.driver.limits[i]
+                        if not low<=pose[i]<=high:
+                            raise ValueError(f'ID {s} 回读越限')
+                    reached = max(errors.values())<=3 and sum(errors.values())<=6
+                    if active:
+                        for s,error in errors.items():
+                            best,stamp = progress[s]
+                            if error>best+6:
+                                raise ValueError(f'ID {s} 偏离联动目标，已停止')
+                            if error<=3 or error<=best-3:
+                                progress[s] = error,now
+                            elif now-stamp>max(.8,5*duration/1000/max(1,initial[s])):
+                                raise ValueError(f'ID {s} 联动停滞，已停止')
+                    # Recheck queued STOP and lease after sampling and before
+                    # switching to the next target. Keep the driver lock.
+                    near = (command!=b'Trim' and active and now>=handoff_at and
+                            max(errors.values())<=max(6,min(24,speed*.1)))
+                    if pending and (reached or near or (active and now>=end_at)):
+                        if active and max(errors.values())>max(24,min(60,speed*.12)):
+                            raise ValueError('联动跟随误差过大，已停止')
+                        targets = pending.pop()
+                        errors = {s:abs(targets[s]-pose[i]) for s,i in indices.items()}
+                        handoff = True
+                    elif reached or (active and now>=end_at):
+                        break
+                    continue  # Check release and heartbeat again after UART I/O.
+                if (active and not handoff) or failures or pose is None:
+                    continue
+                if guard and max(errors.values())>30*speed:
+                    # At very low rates the UART's 30 s ceiling is not a limit
+                    # on the requested travel. Keep the rest of this leg.
+                    pending.append(targets)
+                    ratio = 29*speed/max(errors.values())
+                    targets = {s:pose[i]+round((targets[s]-pose[i])*ratio) for s,i in indices.items()}
+                    errors = {s:abs(targets[s]-pose[i]) for s,i in indices.items()}
+                initial = errors
+                duration = max(100,(1000*max(errors.values())+speed-1)//speed)
+                if duration>30000:
+                    raise ValueError('联动时长超过 30 秒，请提高速度')
+                progress = {s:(e,now) for s,e in errors.items()}
+                end_at = now+duration/1000+(.35 if command in (b'H',b'Trim') else .05)
+                handoff_at = now+duration/1000-min(.08,duration/4000)
+                handoff = False
+                if time.monotonic()>=expiry or self._key_shutdown.is_set():
+                    return
+                active = True
+                self.driver.send_targets(targets,duration)
+                self.get_logger().info(f'Group {command!r} start={pose} targets={targets} duration_ms={duration}')
+            else:
+                return
+        finally:
+            if active:
+                # Stop the whole group before spending time verifying any axis.
+                stopped = set()
+                for s in targets:
+                    try:
+                        self.driver.stop_joint(s)
+                        stopped.add(s)
+                    except (ArmDriverError,OSError):
+                        pass
+                problems = []
+                for s in targets:
+                    try:
+                        self._stop_verified(s,s in stopped)
+                    except Exception as exc:
+                        problems.append(str(exc))
+                if problems:
+                    raise RuntimeError(' / '.join(problems))
+        actual = self.driver.read_positions_live()
+        self._update_cache(actual)
+        self._publish_positions(actual)
+        for s,i in indices.items():
+            low,high = self.driver.limits[i]
+            if not low<=actual[i]<=high:
+                raise ValueError(f'ID {s} 联动后回读越限')
+        return ('LEVEL '+' '.join(map(str,actual))).encode()
+
+    def _stop_verified(self, sid, already_sent=False):
         # No motion retries. Only the stop packet may be sent again.
         for attempt in range(3):
             try:
-                self.driver.stop_joint(sid)
+                if attempt or not already_sent:
+                    self.driver.stop_joint(sid)
                 samples = []
                 for _ in range(3):
                     time.sleep(.025)
@@ -649,6 +806,7 @@ class ArmNode(Node):
         count = failures = 0
         last_good = time.monotonic()
         active = False
+        extend = False
         try:
             while not self._key_shutdown.is_set():
                 now = time.monotonic()
@@ -657,6 +815,8 @@ class ArmNode(Node):
                 timeout = min(.003, expiry-now)
                 if select.select([conn], [], [], timeout)[0]:
                     packet = conn.recv(64)
+                    if packet == b'STOP' and active:
+                        return b'MOVED'
                     if not packet or packet == b'STOP':
                         return
                     key, stamp = packet.split()
@@ -670,6 +830,7 @@ class ArmNode(Node):
                             active = False
                             self._stop_verified(sid)
                         direction = sign
+                        extend = False
                         failures = 0
                         last_good = time.monotonic()
                         sample_at = 0.
@@ -679,8 +840,8 @@ class ArmNode(Node):
                 now = time.monotonic()
                 if active and now-last_good >= .2:
                     raise ValueError('ID %d 反馈超过 200 ms' % sid)
-                if active and now >= end_at:
-                    return
+                if active and target==bound and now >= end_at:
+                    return b'MOVED'
                 if now >= sample_at:
                     try:
                         pose = self.driver.read_positions_live()
@@ -701,13 +862,17 @@ class ArmNode(Node):
                     self._publish_positions(pose)
                     sample_at = time.monotonic() + .045
                     if active and (target-actual)*direction <= 0:
-                        return
+                        if target==bound or (bound-actual)*direction<=0:
+                            return b'MOVED'
+                        extend = True
+                    elif active and target!=bound and now>=end_at:
+                        extend = True
                     if not active or (actual-progress)*direction >= 3:
                         progress, since = actual, now
                     elif now-since > max(1.2,4/speed):
                         raise ValueError('关节未持续移动，已停止')
                     continue  # recheck release after UART read
-                if active or failures:
+                if (active and not extend) or failures:
                     continue
                 # One finite move per direction, limited by the axis bounds
                 # and the servo protocol's maximum duration of 30 seconds.
@@ -720,6 +885,7 @@ class ArmNode(Node):
                 if time.monotonic() >= expiry or self._key_shutdown.is_set():
                     return
                 active = True
+                extend = False
                 dispatched = time.monotonic()
                 self.driver.send_targets({sid: target}, duration)
                 count += 1

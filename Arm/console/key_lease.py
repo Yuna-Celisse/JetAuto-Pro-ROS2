@@ -6,7 +6,9 @@ import time
 
 class KeyLease:
     def __init__(self, key, joint):
-        self.allowed = ('A','D') if joint else ('W','A','S','D','Up','Down')
+        self.allowed = ('A','D') if joint else (key,)
+        if not joint and key not in ('W','A','S','D','Up','Down','H','Trim'):
+            raise ValueError('Invalid direction')
         self.pending = {}
         self.expires = 0
         self.next_ping = 0

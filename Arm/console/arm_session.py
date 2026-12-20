@@ -21,7 +21,7 @@ class JointLink:
             self.channel.close()
             self.channel = None
 
-    def run(self, reader, lease, sid, speed):
+    def run(self, reader, lease, sid, speed, targets=(), invert=False):
         try:
             if self.channel and select.select([self.channel], [], [], 0)[0]:
                 self.close()
@@ -30,7 +30,8 @@ class JointLink:
                 self.channel.settimeout(1.)
                 self.channel.connect(b'\0jetauto.arm.hold.v2')
             channel = self.channel
-            channel.sendall(f'START {sid} {speed} {lease.expires}'.encode())
+            suffix = ''.join(f' {x}' for x in targets)
+            channel.sendall(f'START {sid} {speed} {lease.expires}{suffix}'.encode())
             previous = None
             lease_error = None
             while ros.rclpy.ok():
@@ -42,9 +43,10 @@ class JointLink:
                     lease_error = exc
                     channel.sendall(b'STOP')
                     break
-                intent = (lease.key, lease.expires)
+                wire_key = {'A':'D','D':'A'}[lease.key] if invert else lease.key
+                intent = (wire_key, lease.expires)
                 if intent != previous:
-                    channel.sendall(f'{lease.key} {lease.expires}'.encode())
+                    channel.sendall(f'{wire_key} {lease.expires}'.encode())
                     previous = intent
                 if select.select([channel], [], [], .004)[0]:
                     break
@@ -59,27 +61,34 @@ class JointLink:
         except Exception:
             self.close()
             raise
-        if reply != b'OK':
+        if targets and reply.startswith(b'LEVEL '):
+            pose = motion.check(list(map(int,reply.split()[1:])))
+            error = ik.pitch_error(pose,ik.scales())
+            print('ACTUAL',*pose,flush=True)
+            print(f'停止后水平偏差 {error:.2f}°',flush=True)
+            if sid in ('H','Trim'):
+                if not ik.level_ok(error):
+                    raise ValueError(f'补偿未达标，回读偏差 {error:.2f}°，已停止')
+                print(f'补偿达标，回读偏差 {error:.2f}°',flush=True)
+            else:
+                print('MOTION_DONE',flush=True)
+        elif reply == b'MOVED' and sid not in ('H','Trim'):
+            print('MOTION_DONE',flush=True)
+        elif reply not in (b'OK',b'MOVED'):
             raise ValueError(reply.decode(errors='replace'))
         if lease_error:
             raise lease_error
         return 0
 
 
-def hold(client, move, speed, args):
-    from jetauto_arm_interfaces.srv import MoveArm
+def hold(client, speed, args):
     key, sid, distance = args
     sid, distance = int(sid), int(distance)
     if sid not in (0,*motion.IDS) or not 2<=distance<=10:
         raise ValueError('Invalid control parameters')
-    if not move.service_is_ready():
-        raise ValueError('Keyboard service unavailable')
     print('KEY_CHANNEL local',flush=True)
     reader = sys.stdin.buffer.raw
-    if not sid:
-        state = client.call_state()
     lease = KeyLease(key,sid)
-    # A delayed press cannot start motion without a fresh response.
     deadline = time.monotonic()+.22
     while not lease.expires:
         if not lease.poll(reader) or time.monotonic()>=deadline:
@@ -87,62 +96,53 @@ def hold(client, move, speed, args):
         time.sleep(.002)
     if sid:
         return client.joint_link.run(reader, lease, sid, speed)
-    generation = seq = 0
-    while ros.rclpy.ok() and lease.poll(reader):
-        ids, current, limits = ros.state_arrays(state)
-        if not state.online or tuple(ids)!=motion.IDS or len(limits)!=6:
-            raise ValueError('Invalid feedback')
-        motion.check(current)
-        now = time.monotonic()
-        if generation != lease.generation:
-            generation = lease.generation
-            anchor = ik.xyz(current,ik.scales())
-            last = now-.05
-            budget = 0.
-            print('DIRECTION',lease.key,*current,flush=True)
-        budget = min(100.,budget+speed*min(.15,now-last))
-        last = now
-        if budget < 1:
+    cal = ik.scales()
+    if key == 'H':
+        until = time.monotonic()+.6
+        while time.monotonic()<until:
+            if not lease.poll(reader):
+                return 0
             time.sleep(.01)
-            continue
-        target = ik.step(current,lease.key,distance,1000,anchor)['frames'][0][1:]
-        span = max(abs(a-b) for a,b in zip(current,target))
-        ratio = min(1.,int(budget)/max(1,span))
-        goal = [x+round((y-x)*ratio) for x,y in zip(current,target)]
-        motion.check(goal)
-        gap = max(abs(x-y) for x,y in zip(current,goal))
-        if not gap or gap>100 or any(not lo<=x<=hi for x,(lo,hi) in zip(goal,limits)):
-            raise ValueError('Keyboard step outside limits')
-        changed = [i for i in range(6) if goal[i]!=current[i]]
-        req = MoveArm.Request()
-        req.servo_ids = [ids[i] for i in changed]
-        req.positions = [goal[i] for i in changed]
-        req.duration_ms = max(100,min(200,(1000*gap+speed-1)//speed))
-        req.tolerance = 3
+    state = client.call_state()
+    ids, current, limits = ros.state_arrays(state)
+    if not state.online or tuple(ids)!=motion.IDS or len(limits)!=6:
+        raise ValueError('Invalid feedback')
+    motion.check(current)
+    pitch = ik.pitch_error(current,cal)
+    if key in ('A','D'):
+        # Positive world yaw is negative URDF yaw (axis -Z).
         if not lease.poll(reader):
-            break
-        if generation!=lease.generation:
-            continue
-        budget = max(0.,budget-gap)
-        future = move.call_async(req)
-        ros.rclpy.spin_until_future_complete(client,future,timeout_sec=3.)
-        if not future.done() or future.result() is None:
-            raise RuntimeError('MoveArm timeout')
-        result = future.result()
-        if not result.accepted:
-            raise ValueError(result.message)
-        state = result.state
-        seq += 1
-        print('KEY_TIMING',seq,round((time.monotonic()-now)*1000),flush=True)
-    return 0
+            return 0
+        print('底座单关节 ID 5',key,flush=True)
+        return client.joint_link.run(reader,lease,5,speed,invert=cal[5][1]<0)
+    if key in ('H','Trim'):
+        if key=='Trim' and ik.level_ok(pitch):
+            print(f'停止后偏差 {pitch:.2f}°，无需补偿',flush=True)
+            return 0
+        goal = ik.wrist_level(current,cal,limits)
+        if key=='Trim':
+            speed = min(speed,100)
+        payload = [goal[1],*current[1:4]]
+        print(f'仅调腕部 ID 2 · {current[1]} → {goal[1]}，偏差 {pitch:.2f}° → {ik.pitch_error(goal,cal):.2f}°（模型）',flush=True)
+    else:
+        path = ik.hold_path(current,key,distance,speed,cal,lambda:lease.poll(reader))
+        if not path:
+            return 0
+        goal = path[-1]
+        payload = [*path[0][1:4],*current[1:4],*(v for p in path[1:] for v in p[1:4])]
+        print('连续行程',key,len(path),'段，按住直至边界',flush=True)
+        print(key,'联动 ID 2/3/4 · 起点',*current[1:4],'目标',*goal[1:4],flush=True)
+    if any(not lo<=x<=hi for x,(lo,hi) in zip(goal,limits)):
+        raise ValueError('目标超出驱动限位')
+    if not lease.poll(reader):
+        return 0
+    return client.joint_link.run(reader,lease,key,speed,payload)
 
 
 def main():
     ros.rclpy.init(args=[])
-    from jetauto_arm_interfaces.srv import MoveArm
     client = ros.ArmClient()
     client.joint_link = JointLink()
-    keyboard = client.create_client(MoveArm, 'keyboard_step')
     try:
         if not client.wait_services() or not client.wait_action_server():
             print('ROS_UNAVAILABLE', flush=True)
@@ -163,7 +163,7 @@ def main():
             os.environ['JETAUTO_SPEED'] = speed
             if mode == 'hold':
                 try:
-                    code = hold(client,keyboard,int(speed),args)
+                    code = hold(client,int(speed),args)
                 except (OSError, ValueError, RuntimeError) as exc:
                     print('REJECT',exc,flush=True)
                     code = 1

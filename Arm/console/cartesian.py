@@ -4,8 +4,12 @@ from . import motion as m
 
 # Track the jaw midline at the grasp depth in task.yaml (66 mm).
 L1, L2, TOOL = 129.416446, 129.444631, 54.483334 + 5.4388 + 66
-DIRECTIONS = {'W':(1,0,0),'S':(-1,0,0),'A':(0,1,0),'D':(0,-1,0),
-              'Up':(0,0,1),'Down':(0,0,-1)}
+DIRECTIONS = ('W','S','A','D','Up','Down','H')
+LEVEL_TOLERANCE_DEG = 5.0
+
+
+def level_ok(error):
+    return abs(error) <= LEVEL_TOLERANCE_DEG + 1e-9
 
 
 def scales():
@@ -37,72 +41,142 @@ def xyz(pose, cal):
             190.04102+sum(length*math.cos(t) for length,t in links))
 
 
-def step(pose, key, mm, speed, anchor=None):
-    cal = scales()
-    start = m.check(list(pose))
-    a,b,c,yaw = angles(start,cal)
-    origin = xyz(start,cal)
-    # Only advance along the selected axis. Never integrate sensor drift
-    # into the two coordinates fixed at the start of the key press.
-    fixed = anchor if anchor is not None else origin
-    direction = DIRECTIONS[key]
-    cross = [0 if d else ref-x for x,d,ref in zip(origin,direction,fixed)]
-    deviation = max(map(abs,cross))
-    # Keep the original line. Reduce travel while correcting lateral drift;
-    # cap each correction to prevent a noisy moving sample causing a jump.
-    advance = mm * max(.4, 1-max(0,deviation-2)/9)
-    correction = min(1., 4/max(.001,deviation))
-    target = tuple(x+advance*d+correction*err
-                   for x,d,err in zip(origin,direction,cross))
-    x,y,z = target[0]-25.132807,target[1],target[2]-190.04102
-    radius = math.hypot(x,y)
-    if radius < 10:
-        raise ValueError('目标太靠近底座转轴')
-    if x*math.cos(yaw)-y*math.sin(yaw)<0:
-        radius = -radius
-    base = math.atan2(-y/radius,x/radius)
-    best = None
-    # Prefer unchanged tool pitch. Allow up to 3 degrees near joint limits.
-    for offset in range(-12,13):
-        pitch = a+b+c+math.radians(offset*.25)
-        r = radius-TOOL*math.sin(pitch)
-        h = z-TOOL*math.cos(pitch)
+def pitch_error(pose, cal):
+    # Elevation relative to the base plane. Zero means radially outward.
+    return math.degrees(math.remainder(sum(angles(pose,cal)[:3])-math.pi/2, math.tau))
+
+
+def radial_height(pose, cal):
+    a,b,c,_ = angles(pose,cal)
+    return (L1*math.sin(a)+L2*math.sin(a+b)+TOOL*math.sin(a+b+c),
+            L1*math.cos(a)+L2*math.cos(a+b)+TOOL*math.cos(a+b+c))
+
+
+def pulse(cal, sid, angle):
+    zero,gain,_,_ = cal[sid]
+    return round((angle-zero)/gain)
+
+
+def wrist_level(pose, cal, limits):
+    """Cancel measured pitch using ID 2 alone. Never substitute a different joint."""
+    _,gain,lo,hi = cal[2]
+    lo,hi = max(lo,limits[1][0]),min(hi,limits[1][1])
+    goal = list(pose)
+    delta = round(-math.radians(pitch_error(pose,cal))/gain)
+    goal[1] = min(hi,max(lo,pose[1]+delta))
+    if lo>hi or not level_ok(pitch_error(goal,cal)):
+        raise ValueError('2 号腕部限位内无法调至 ±5°，保持停止')
+    return m.check(goal)
+
+
+def level_step(pose, key, mm, anchor, cal):
+    error_deg = pitch_error(pose,cal)
+    if key in ('A','D'):
+        # URDF yaw axis is -Z. Positive world yaw is CCW from above.
+        _,gain,low,high = cal[5]
+        sign = (1 if key=='A' else -1) * (-1 if gain>0 else 1)
+        goal = list(pose)
+        goal[4] = max(low,min(high,goal[4]+sign*24))
+        if goal[4]==pose[4]:
+            raise ValueError('5 号底座已到旋转限位')
+        return goal
+
+    axis = 0 if key in ('W','S') else 1
+    sign = 1 if key in ('W','Up') else -1
+    origin = radial_height(pose,cal)
+    cross = 1-axis
+    target = list(origin)
+    target[cross] += max(-4,min(4,anchor[cross]-origin[cross]))
+    # Preserve the current pitch while moving. Trim only after STOP.
+
+    pitch = math.pi/2+math.radians(error_deg)
+    for distance in range(mm,0,-1):
+        target[axis] = origin[axis]+sign*distance
+        if target[0]<10:
+            continue
+        r,h = target[0]-TOOL*math.sin(pitch),target[1]-TOOL*math.cos(pitch)
         cosine = (r*r+h*h-L1*L1-L2*L2)/(2*L1*L2)
         if abs(cosine)>1:
             continue
+        best = None
         for elbow in (math.acos(cosine),-math.acos(cosine)):
             shoulder = math.atan2(r,h)-math.atan2(L2*math.sin(elbow),L1+L2*math.cos(elbow))
-            goal = start.copy()
-            for sid,t,old in zip((4,3,2,5),(shoulder,elbow,pitch-shoulder-elbow,base),(a,b,c,yaw)):
-                _,gain,low,high = cal[sid]
-                delta = round(math.remainder(t-old,math.tau)/gain)
-                goal[sid-1] += delta
-                if abs(delta)>min(24,speed*.2) or not low<=goal[sid-1]<=high:
-                    break
-            else:
-                # Search adjacent integer wrist pulses to reduce rounding
-                # error normal to the line, prioritizing height on XY moves.
-                for wrist in (goal[1]-1,goal[1],goal[1]+1):
-                    if not cal[2][2]<=wrist<=cal[2][3] or abs(wrist-start[1])>min(24,speed*.2):
+            # Quantize shoulder and elbow first, then compensate at the wrist.
+            for i in (-1,0,1):
+                for j in (-1,0,1):
+                    q = list(pose)
+                    q[3] = pulse(cal,4,shoulder)+i
+                    q[2] = pulse(cal,3,elbow)+j
+                    a,b,_,_ = angles(q,cal)
+                    q[1] = pulse(cal,2,pitch-a-b)
+                    if any(abs(q[s-1]-pose[s-1])>24 or not cal[s][2]<=q[s-1]<=cal[s][3]
+                           for s in (2,3,4)):
                         continue
-                    q = goal.copy()
-                    q[1] = wrist
-                    point = xyz(q,cal)
+                    point = radial_height(q,cal)
                     error = math.dist(point,target)
-                    dz = abs(point[2]-target[2]) if not direction[2] else 0.
-                    if error>min(1.5,mm*.45) or dz>.5:
+                    drift = abs(point[cross]-target[cross])
+                    if error>min(1.,distance*.4) or drift>.5:
                         continue
-                    travel = sum(abs(u-v) for u,v in zip(start,q))
-                    cost = error + 3*dz + .04*abs(offset) + .006*travel
-                    if best is None or cost < best[0]:
+                    cost = error+drift+.005*sum(abs(x-y) for x,y in zip(q,pose))
+                    if best is None or cost<best[0]:
                         best = cost,q
-    if best is None:
-        raise ValueError('空间单步不可达或接近限位，请减小步长或调整关节')
-    goal = m.check(best[1])
-    gap = max(abs(u-v) for u,v in zip(start,goal))
-    ms = max(200,math.ceil(1000*gap/speed))
-    # Existing ROS one-point planner verifies this transient ready target.
-    # No teaching file is written.
-    return dict(name='pick_init',start=start,points={'ready':goal},speed=speed,
-                factory=m.read('factory-map.json')['pick_init'],frames=[[ms,*goal]],
-                tolerance=3,allow_gripper_contact=False)
+        if best:
+            return best[1]
+    raise ValueError('已到可达边界，请反向移动')
+
+
+def hold_target(start, key, spacing, speed, cal, anchor=None):
+    """Find the longest usable joint interpolation along the original line."""
+    if key not in ('W','S','Up','Down'):
+        raise ValueError('无效伸缩或升降方向')
+    origin = radial_height(start,cal)
+    if anchor is None:
+        anchor = origin
+    axis = int(key in ('Up','Down'))
+    sign = 1 if key in ('W','Up') else -1
+    goal = start
+    for _ in range(200):
+        try:
+            candidate = level_step(goal,key,spacing,anchor,cal)
+        except ValueError:
+            if goal is start:
+                raise
+            break
+        span = max(abs(x-y) for x,y in zip(start,candidate))
+        if not span or span>30*speed:
+            break
+        # The bus interpolates in joint space. Check that path, not the
+        # intermediate IK solutions (which are never sent to the servos).
+        previous = origin[axis]
+        for i in range(1,span+1):
+            q = [x+(y-x)*i/span for x,y in zip(start,candidate)]
+            point = radial_height(q,cal)
+            if (abs(point[1-axis]-anchor[1-axis])>2 or
+                    (point[axis]-previous)*sign<=0):
+                break
+            previous = point[axis]
+        else:
+            goal = candidate
+            continue
+        break
+    if goal is start:
+        raise ValueError('当前姿态没有可用直线行程，请检查速度和限位')
+    return m.check(goal)
+
+
+def hold_path(start, key, spacing, speed, cal, poll):
+    """Plan consecutive long interpolations without resetting the reference line."""
+    anchor = radial_height(start,cal)
+    path = []
+    while poll():
+        try:
+            goal = hold_target(start,key,spacing,speed,cal,anchor)
+        except ValueError:
+            if not path:
+                raise
+            break
+        path.append(goal)
+        start = goal
+    else:
+        return []
+    return path
