@@ -1,8 +1,4 @@
-"""SSH-friendly client used by the existing 3D Windows host.
-
-It preserves the line protocol expected by Arm/Panel.ps1 while all hardware
-access is performed by the persistent `/arm/arm_node` ROS 2 node.
-"""
+"""SSH client for the persistent ROS 2 arm node."""
 
 import base64
 import json

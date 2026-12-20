@@ -5,24 +5,24 @@
 ## 运行结构
 
 ```text
-Windows 3D 上位机
-    │ SSH + 与原有界面一致的文本指令
+Windows Qt 控制台
+    │ SSH
     ▼
-jetauto_arm.ros_client（原有 jetauto 容器内）
-    │ ROS 2 服务 / Action
-    ▼
-/arm/arm_node（原有 jetauto 容器内）
-    │ 持久半双工 UART + GPIO
-    ▼
-ID 1 / 2 / 3 / 4 / 5 / 7 总线舵机
+jetauto 容器中的 console.arm_session
+    ├─ 状态与预设 → jetauto_arm.ros_client → ROS 2 服务 / Action
+    └─ 连续键控与腕部调平 → Unix 套接字
+                           ↓
+                  /arm/arm_node
+                           ↓
+               UART + GPIO → ID 1、2、3、4、5、7
 ```
 
 自主分拣链路：
 
 ```text
-深度相机彩色流 /dev/video0 ─┐
+深度相机彩色流 /dev/jetauto-depth ─┐
                             ├─ 采集桥（同设备单次采集）
-夹爪 USB 相机 /dev/video1 ──┘       ├─ raw 127.0.0.1:8765/8766 → camera_node
+夹爪 USB 相机 /dev/jetauto-gripper ──┘       ├─ raw 127.0.0.1:8765/8766 → camera_node
                                       └─ JPEG 127.0.0.1:8775/8776 → SSH 本地转发 → 上位机
                                      camera_node → vision_node → /vision[/gripper]/target
                                                          ↓
@@ -33,8 +33,8 @@ task_node：搜索 → 对准 → 停车复核 → 夹取 → 转移 → 投放 
 
 当前硬件状态与限制：
 
-- 深度相机 `2bc5:050f` 的彩色 UVC 流为 `/dev/video0`，默认以 `320×240@15 fps` YUYV 工作；`2bc5:060f` 的深度/IR 接口已枚举，但现有 ROS 2 环境未安装 `orbbec_camera` 包，因此当前只发布彩色流。
-- 夹爪相机为 Silicon Motion SM371 USB 相机，插上后为 `/dev/video1`。上位机预览关闭且任务不处于停稳复核时它自动待机，不占视频设备；任务进入停稳复核时通过 `/vision/gripper/set_enabled` 启用，退出后释放设备。
+- 深度相机 `2bc5:050f` 的彩色 UVC 流为 `/dev/jetauto-depth`，默认以 `320×240@15 fps` YUYV 工作；`2bc5:060f` 的深度/IR 接口已枚举，但现有 ROS 2 环境未安装 `orbbec_camera` 包，因此当前只发布彩色流。
+- 夹爪相机为 Silicon Motion SM371 USB 相机（`090c:b371`），插上后为 `/dev/jetauto-gripper`。上位机预览关闭且任务不处于停稳复核时它自动待机，不占视频设备；任务进入停稳复核时通过 `/vision/gripper/set_enabled` 启用，退出后释放设备。
 - 容器内 NVIDIA GStreamer 插件不可用，因此 `jetauto-sort.service` 同时在宿主机启动两路 `camera_capture_bridge.py`。桥程以 `v4l2src → videorate → nvvidconv → BGRx` 采集，对同一设备只打开一次，同时向 ROS 2 回环端口 `8765/8766` 发送原始帧、向仅监听本机的 JPEG 端口 `8775/8776` 发送带 4 字节长度前缀的 JPEG 帧。上位机通过 SSH `-L` 本地转发读取 JPEG，不需要在局域网暴露端口。ROS 2 图像数组使用 `array.array('B')`，避免 rclpy 对 `bytes` 逐元素转换造成约 100 ms/帧的 CPU 开销。
 - 2023 批次底盘使用独立的四路编码电机 I²C 板（`/dev/i2c-1 / 0x34`），不是新版 USB RRC。老版 AutoBot 资料中的 `EncoderMotorController` 与 `MecanumChassis` 已移植为 `jetauto_chassis_i2c`，由 `jetauto-chassis.service` 启动；它订阅 `/controller/cmd_vel` 并可独立驱动四轮。
 - `jetauto-sort.service` 默认以 `enable_motion=false`、`arm_backend=ros` 运行。底盘自动分拣和投放仍被禁用；显式调用 `/sort/grasp` 时，任务节点会启用夹爪相机、确认绿色目标稳定居中，再执行原厂夹取并保持物品于高位。成功或失败后夹爪相机都会释放。
@@ -52,6 +52,7 @@ task_node：搜索 → 对准 → 停车复核 → 夹取 → 转移 → 投放 
 | Service | `/arm/get_state` | 立即回读六路位置 |
 | Service | `/arm/move` | 校验并同步执行一次绝对脉冲移动 |
 | Service | `/arm/jog` | 按脉冲速度执行一次相对移动 |
+| Service | `/arm/keyboard_step` | 兼容旧版短段请求，当前 Qt 方向键走容器内套接字 |
 | Action | `/arm/execute_trajectory` | 顺序执行多帧轨迹，运动期间以约 10 Hz 输出 `live` 实测反馈，并支持完成当前帧后取消 |
 | Topic | `/vision/target` | 深度相机彩色流中稳定性过滤后的颜色目标 |
 | Topic | `/vision/gripper/target` | 夹爪相机中的颜色目标 |
@@ -78,6 +79,48 @@ task_node：搜索 → 对准 → 停车复核 → 夹取 → 转移 → 投放 
 - 每帧结束后回读；超出容差会延迟 350 ms 复查一次，仍不通过则报告 `STOP_AXES`、`READBACK`、`NOT_REACHED`。
 - 不启用软件或硬件温度墙，也不假定脉冲限位等于机械无碰撞范围。
 - 任何新的移动请求在轨迹 Action 运行期间都会被拒绝，避免多个 ROS 2 程序并发推动舵机。
+
+## 机械臂键控
+
+[操作手册](../Arm/使用说明.txt) · [Qt 事件处理](../Arm/console/console_qt.py) · [会话与心跳](../Arm/console/arm_session.py) · [空间解算](../Arm/console/cartesian.py) · [驱动节点](src/jetauto_arm/jetauto_arm/arm_node.py)
+
+Qt 打开会话时将控制代码和 `calibration.json` 传到 Jetson 临时目录。容器内会话先获取反馈，再经 `jetauto.arm.hold.v2` 发送目标、按键状态和心跳。驱动节点统一管理串口和操作锁。Qt 端与节点端必须使用相同版本的报文格式。更换控制代码后要重开 Qt，修改驱动后还要更新并重启节点。
+
+| 操作 | 节点收到的运动目标 | 结束条件 |
+| --- | --- | --- |
+| 单关节 A/D | 所选轴朝软限位移动 | 松键、到限或保护停止。单条最长 30 秒，低速时按住可接续 |
+| 空间 A/D | 仅 ID 5，按底座转向换算脉冲符号 | 同上，不发送车轮速度 |
+| W/S、↑/↓ | 首次实测姿态和连续的 ID 2、3、4 目标 | 段间保留操作锁，重新检查按键和反馈；到可达边界、松键或保护触发时停止 |
+| 手动 H、自动 Trim | 仅 ID 2 的目标，以及 ID 2、3、4 的起点读数 | 起点读数用于检查姿态变化。只向 ID 2 下发运动和停止指令 |
+
+### 轨迹与调平
+
+W/S 固定高度，↑/↓ 固定伸出半径。解算参考点在夹爪中线上，距夹爪坐标原点 66 mm。界面的 2～10 mm 是候选点间距，求解失败时可逐毫米缩至 1 mm。程序沿关节插值路径采样，选取模型横向偏移不超过 2 mm 且沿指定方向前进的长段。实际偏移受负载、标定和舵机跟随误差影响。
+
+运动中不按水平偏差截断行程。空间方向键正常结束后，Qt 只在收到运动结束标记且仍在线、有焦点时发起一次检查。绝对偏差超过 5° 才触发自动调平。H 由操作者长按触发。换向、Esc、失焦和故障取消自动补偿。
+
+令 θ₂、θ₃、θ₄ 分别为腕、肘、肩相对父连杆的角度，单位为度。以底座平面为水平基准，夹爪朝外时三轴合角为 90°。先将合角与 90° 的差归一到 ±180°，得到偏差 e。若腕部每脉冲变化 g₂ 度，则目标按下式计算。
+
+```text
+ID 2 目标脉冲 = 当前脉冲 + round(−e / g₂)
+```
+
+未标定时采用名义值 g₂ = −0.24°/脉冲。例如实测 ID 2、3、4 为 46、348、605，模型偏差为 +30.24°，腕部目标为 172。肩和肘没有调平目标。该例用于复核计算，不应用作固定姿态下发。
+
+目标限制在软件与驱动限位的交集内。若限幅后模型偏差仍超过 ±5°，不发指令。正常完成后用停稳回读验收，超差则提示且不自动重试。只调腕部时夹爪会绕腕轴移动，伸缩与升降的 2 mm 规划条件不适用于调平。
+
+### 停止与排查
+
+- [按键心跳](../Arm/console/key_lease.py) 有效期为 220 ms。运动中连续两次回读失败或反馈间隔达到 200 ms 会请求停止。反向偏离、停滞、限位和跟随误差检查仍有效。
+- STOP 使用 `SERVO_MOVE_STOP`（12），不卸力。联动时先向各运动轴发停止，再逐轴采样三次。波动不超过 2 脉冲视为稳定，否则最多再发两次停止。位置稳定不能证明硬件收到了停止报文。
+- Qt 端先看「运行日志」中的按键、起点、目标、回读及 `REJECT`。板端查 `journalctl -u jetauto-arm`。调平应看到 `仅调腕部 ID 2`，节点对应的 `targets` 只含 2。若仍看到 H 或 Trim 联动三轴，停止使用并核对两端版本。
+- 若出现「未确认停止」，先核实实机是否仍在运动，必要时现场断电。串口或驱动失效时，舵机可能继续走到上一个目标。
+
+### 设计参考与历史数据
+
+[MoveIt Servo](https://moveit.picknik.ai/main/doc/examples/realtime_servo/realtime_servo_tutorial.html) 和 [ros2_control Joint Trajectory Controller](https://control.ros.org/rolling/doc/ros2_controllers/joint_trajectory_controller/doc/userdoc.html) 提供点动与轨迹插值的设计参考，本项目没有直接安装这两个组件。
+
+旧版逐段通信曾在 Jetson 隔离模拟节点上各运行 14 段。动作时长 145 ms，写入、读取、通信模拟延迟分别为 14、40、25 ms，两个版本的控制周期中位数分别为 131 和 98 ms。该对比仅描述旧版调度，当前连续行程和实机停止延迟需另行测量。
 
 ## 自动识别抓取
 
@@ -114,20 +157,37 @@ docker exec jetauto bash -lc '
 
 ## 启动与停止
 
-部署脚本会在 Jetson 宿主机安装并启用 `jetauto-arm.service`，机器人启动后节点自动运行。常用管理命令：
+### Windows 端部署
+
+在项目根目录运行[部署脚本](../工具/部署机械臂ROS2.ps1)。先停止运动和自主任务，关闭 Qt，确认 Jetson 上的 `jetauto` 容器可用。脚本使用 SSH 别名 `jetson`，默认地址 `192.168.1.122`，以 `192.168.1.120` 作为已信任主机密钥的别名。地址和密钥配置应与 [Qt 连接设置](../Arm/console/transport.py) 一致。
+
+**默认部署会更新多个服务。** 脚本上传源码、构建六个包、更新宿主机脚本和 udev 规则，安装或重启机械臂、分拣和底盘服务，并禁用已启用的旧 ROS 1 相机服务。下列命令会修改实机。
+
+```powershell
+.\工具\部署机械臂ROS2.ps1
+```
+
+带 `-NoService` 仍会上传、编译并更新宿主机脚本，但跳过服务安装及重启。更新了驱动时需在空闲状态重启对应服务，完成后再启动 [Qt](../Arm/Start.cmd)。
+
+### Jetson 端检查
+
+以下命令只读。检查服务状态和节点日志，确认串口、六轴 ID 及是否为模拟后端。
 
 ```bash
-sudo systemctl status jetauto-arm
-sudo systemctl restart jetauto-arm
-sudo systemctl stop jetauto-arm
+systemctl is-active jetauto-arm jetauto-sort jetauto-chassis
 sudo journalctl -u jetauto-arm -n 50 --no-pager
-sudo systemctl status jetauto-sort
 sudo journalctl -u jetauto-sort -n 50 --no-pager
-sudo systemctl status jetauto-chassis
 sudo journalctl -u jetauto-chassis -n 50 --no-pager
 ```
 
-服务启动时由宿主脚本先停止 `nvgetty`，再在原有 `jetauto` 容器里运行节点；服务停止时节点释放 GPIO/串口并恢复 `nvgetty`。`/home/jetauto/ros2_arm/start_arm_node.sh`、`status_arm_node.sh` 和 `stop_arm_node.sh` 可用于未安装 systemd 服务时的调试。启用服务后应使用 `systemctl` 管理，避免手动脚本与自动重启竞争。不要同时启动旧的 `ReadUART.py` 直接驱动或厂商 `/dev/rrc` 驱动。
+仅在实机静止且没有未完成请求时，按需选择以下维护命令之一。
+
+```bash
+sudo systemctl restart jetauto-arm
+sudo systemctl stop jetauto-arm
+```
+
+服务启动时由宿主脚本先停止 `nvgetty`，再在原有 `jetauto` 容器里运行节点；服务停止时节点释放 GPIO/串口并恢复 `nvgetty`。`/home/jetauto/ros2_arm/start_arm_node.sh`、`status_arm_node.sh` 和 `stop_arm_node.sh` 可用于未安装 systemd 服务时的调试。启用服务后应使用 `systemctl` 管理，避免手动脚本与自动重启竞争。不要同时启动其他串口驱动或厂商 `/dev/rrc` 驱动。
 
 在原有容器内运行接口客户端：
 
@@ -138,17 +198,15 @@ source /home/ubuntu/ros2_ws/install/setup.bash
 python3 -m jetauto_arm.ros_client state
 ```
 
-## Qt 与旧版上位机
+## Qt 上位机
 
-当前入口为 [Arm/Start.cmd](../Arm/Start.cmd)。Qt 版按需打开双摄，3D 渲染在相邻回读间插值，节点不可用时结束请求。以下 Panel.ps1 的回退方式和预览性能记录仅适用于旧版。
-
-`Arm/Panel.ps1` 默认优先调用 `jetauto_arm.ros_client`，操作方式、预览、速度档位、按键、标定、示教与日志格式保持原样。客户端最多等待 10 秒完成 ROS 2 服务发现，避免高负载时误判不可用。若 ROS 2 节点确实未运行，会在本次进程内尝试回退到原来的宿主机直连驱动；当 `jetauto-arm.service` 仍占用串口或 GPIO 时，旧驱动会以 `Arm busy` 安全退出，不会再因 `nvgetty` 已停用而抛出异常。设置环境变量 `JETAUTO_ARM_BACKEND=direct` 可强制使用旧驱动，但必须先停止 `jetauto-arm.service`。
+通过 [Arm/Start.cmd](../Arm/Start.cmd) 启动。Qt 自动连接双摄，3D 渲染在相邻回读间插值，节点不可用时结束请求。
 
 节点内可设置 `state_rate_hz` 控制 `/arm/state` 周期发布频率；设为 `0.0` 时只在操作和查询后发布。标定文件调整软限位后，应同步修改 `config/arm.yaml` / 节点参数并重启节点。
 
 ## 测试
 
-纯 Python 测试可由 pytest 直接运行。完整 ROS 2 冒烟测试可以使用节点的 `mock` 参数，不访问 `/dev/ttyTHS1`：
+先在 Windows 项目根目录按[离线检查说明](../README.md#运行与复现)运行测试。`check_cartesian.py` 验证解算和限位，`check_hold.py` 检查模拟串口目标、停止和超时，`check_qt.py` 检查窗口交互。ROS 2 节点启用 `mock` 时不创建键控套接字，下列命令用于检查 ROS 接口，不访问 `/dev/ttyTHS1`。请在与实机隔离的环境运行。
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -164,24 +222,9 @@ ros2 launch jetauto_arm arm.launch.py mock:=true state_rate_hz:=0.0
 
 2026-12-17 在 320×240@15 配置下实测：宿主机采集桥约 12% CPU，容器内相机节点约 5% CPU，视觉识别约 10% CPU，容器总 CPU 从此前的约 194%～218% 降至约 37%；搜索画面内部计数与桥程计数均稳定在约 15 fps。夹爪相机待机时约 0%～2%，启用后才执行同样的 15 fps 采集。
 
-### 双摄像头上位机预览负载
+### 双摄像头预览
 
-旧版 Panel 默认开启右侧双路实时预览，暂停按钮会关闭本地转发和 JPEG 客户端；没有 ROS 相机客户端时，采集桥随即释放对应视频设备。图像在 Jetson 上以质量 `68` 的 JPEG 编码，上位机只接收压缩帧并在本地解码显示。
-
-2026-12-17 实测（路由器局域网 P2P、SSH 本地转发、两路 320×240@15 fps）：
-
-| 项目 | 深度相机 | 夹爪相机 | 合计 |
-| --- | ---: | ---: | ---: |
-| 上位机实测帧率 | 15.0 fps | 14.9～15.3 fps | — |
-| JPEG 协议载荷 | 约 70.9 KiB/s（0.58 Mbps） | 约 146～150 KiB/s（1.20～1.23 Mbps） | 约 216～221 KiB/s（1.77～1.81 Mbps） |
-| 原始 BGR 对照 | 3374.8 KiB/s（27.65 Mbps） | 3374.8 KiB/s（27.65 Mbps） | 6749.6 KiB/s（55.30 Mbps） |
-| 编码/发送时的桥进程 CPU | 16.0%（单核口径） | 7.4%（单核口径） | 预览额外约 11.4 个百分点 |
-
-- 相比直接经网络传原始 BGR 图像，总链路载荷从约 `55.3 Mbps` 降到约 `1.8 Mbps`，下降约 `96.7%`，约为原来的 `1/31`。JPEG 大小随画面复杂度变化。
-- 每帧的 4 字节长度前缀只增加约 `0.12 KiB/s`；SSH、TCP/IP 封装通常再增加约 1%～2%，因此实际物理链路约 `1.8～1.9 Mbps`。
-- 开启预览时深度桥同时保持 `raw=15.0 fps` 和 `jpeg=15.0 fps`，ROS 搜索相机仍为 `15 fps`，没有因为 JPEG 编码出现丢帧。
-- Jetson Nano 为 4 核；额外约 `11.4%` 的单核占用折合约 `0.11` 个 CPU 核，即整机约 `2.9%`。Windows 上位机使用后台 JPEG 解码和轻量本地绘制，预览期间约占用一个逻辑核的 `6%～8%`（i9-13980HX 共 32 线程，折合整机约 `0.2%～0.3%`）。
-- 夹爪相机 ROS 节点可在任务进入停稳复核时同时连接同一采集桥；桥会向 ROS 和上位机并行分发，不重复打开 `/dev/video1`。
+上位机通过 SSH 隧道接收两路 JPEG，在夹爪画面上使用 OpenCV 标注色块。ROS 识别使用独立的原始帧。
 
 ## 底盘运动与闭环控制
 

@@ -1,4 +1,4 @@
-"""Qt OpenGL view of measured servo positions. Geometry follows View.cs."""
+"""Qt OpenGL view of measured servo positions."""
 import struct
 import time
 from PySide6.QtCore import QTimer, Qt

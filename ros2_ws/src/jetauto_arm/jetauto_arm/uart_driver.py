@@ -1,4 +1,4 @@
-"""Persistent UART transport extracted from the verified Arm/ReadUART.py driver.
+"""Persistent UART transport for the JetAuto arm.
 
 Commands are single-servo Lobot packets. Positions are raw 0..1000 pulses.
 The driver enables unloaded servos and repairs an undersized VIN protection
