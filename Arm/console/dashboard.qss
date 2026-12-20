@@ -5,7 +5,7 @@ QLabel,QCheckBox,QGroupBox QWidget {background:transparent}
 QLabel {color:#a4b8cf}
 QLabel#status,QLabel#value {color:#53e4c0;font:bold 15px "Microsoft YaHei UI"}
 QLabel#status {padding:0 12px}
-QPushButton,QComboBox,QSpinBox,QGroupBox QPushButton,QGroupBox QComboBox,QGroupBox QSpinBox {background:#22334a;border:1px solid #344861;border-radius:7px;padding:4px 8px;min-height:19px}
+QPushButton,QComboBox,QSpinBox,QDoubleSpinBox,QGroupBox QPushButton,QGroupBox QComboBox,QGroupBox QSpinBox,QGroupBox QDoubleSpinBox {background:#22334a;border:1px solid #344861;border-radius:7px;padding:4px 8px;min-height:19px}
 QComboBox QAbstractItemView {background:#213249;selection-background-color:#14685f}
 QPushButton:hover,QGroupBox QPushButton:hover {background:#314a68}
 QPushButton:pressed,QGroupBox QPushButton:pressed {background:#136c64}

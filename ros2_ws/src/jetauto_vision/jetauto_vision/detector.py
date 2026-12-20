@@ -106,7 +106,7 @@ def detect_target(image, min_area=250.0, max_area_fraction=0.45,
 
 
 def annotate(image, detection, grasp_u=None, grasp_v=None,
-             tolerance=None):
+             tolerance=None, *, show_label=True):
     output = image.copy()
     if grasp_u is not None and grasp_v is not None:
         cv2.drawMarker(
@@ -123,6 +123,8 @@ def annotate(image, detection, grasp_u=None, grasp_v=None,
         cv2.rectangle(output, (bx, by), (bx + bw, by + bh), (0, 255, 0), 2)
         cv2.circle(output, (int(detection.u), int(detection.v)), 4,
                    (0, 0, 255), -1)
+        if not show_label:
+            return output
         cv2.putText(
             output, '%s %.0f' % (detection.color, detection.area),
             (bx, max(18, by - 6)), cv2.FONT_HERSHEY_SIMPLEX, .55,

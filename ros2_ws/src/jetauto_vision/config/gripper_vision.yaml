@@ -1,6 +1,6 @@
 gripper_camera_node:
   ros__parameters:
-    video_device: /dev/video1
+    video_device: /dev/jetauto-gripper
     width: 320
     height: 240
     fps: 15.0

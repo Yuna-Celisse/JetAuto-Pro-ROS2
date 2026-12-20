@@ -18,9 +18,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 pkill -TERM -f '[c]amera_capture_bridge.py' >/dev/null 2>&1 || true
-python3 "$BRIDGE" --device /dev/video0 --port 8765 --jpeg-port 8775 &
+python3 "$BRIDGE" --device /dev/jetauto-depth --port 8765 --jpeg-port 8775 &
 BRIDGE_PIDS+=("$!")
-python3 "$BRIDGE" --device /dev/video1 --port 8766 --jpeg-port 8776 &
+python3 "$BRIDGE" --device /dev/jetauto-gripper --port 8766 --jpeg-port 8776 &
 BRIDGE_PIDS+=("$!")
 sleep .4
 for pid in "${BRIDGE_PIDS[@]}"; do

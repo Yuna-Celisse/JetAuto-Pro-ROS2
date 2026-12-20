@@ -1,2 +1,4 @@
 # Keep the depth camera's UVC color interface from runtime autosuspend.
 ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="2bc5", ATTR{idProduct}=="050f", ATTR{power/control}="on"
+SUBSYSTEM=="video4linux", KERNEL=="video*", ATTR{index}=="0", ATTRS{idVendor}=="2bc5", ATTRS{idProduct}=="050f", SYMLINK+="jetauto-depth"
+SUBSYSTEM=="video4linux", KERNEL=="video*", ATTR{index}=="0", ATTRS{idVendor}=="090c", ATTRS{idProduct}=="b371", SYMLINK+="jetauto-gripper"

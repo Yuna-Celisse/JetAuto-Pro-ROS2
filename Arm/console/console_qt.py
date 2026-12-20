@@ -1,10 +1,10 @@
 import sys
 import time
 from PySide6.QtWidgets import (
-    QApplication, QProgressBar, QSizePolicy, QWidget, QLabel, QPushButton, QComboBox, QSpinBox,
+    QApplication, QProgressBar, QSizePolicy, QWidget, QLabel, QPushButton, QComboBox, QSpinBox, QDoubleSpinBox,
     QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QPlainTextEdit,
-    QTableWidget, QTableWidgetItem, QHeaderView, QMessageBox)
-from PySide6.QtCore import Qt, QTimer, QEvent
+    QTableWidget, QTableWidgetItem, QHeaderView, QMessageBox, QInputDialog)
+from PySide6.QtCore import Qt, QTimer, QEvent, QSettings
 from . import cartesian
 from . import motion as m
 from .arm_view import ArmView
@@ -36,6 +36,8 @@ def group(layout, title):
 class Console(QWidget):
     arm = chassis = video = pending = None
     velocity = ''
+    base_key = None
+    base_moves = {'W': (1,0,0), 'S': (-1,0,0), 'A': (0,1,0), 'D': (0,-1,0)}
 
     def __init__(self, *, monitor=True):
         super().__init__()
@@ -45,7 +47,13 @@ class Console(QWidget):
         root.setSpacing(10)
         top = QHBoxLayout()
         root.addLayout(top)
-        top.addWidget(QLabel('<b style="font-size:21px">JET<span style="color:#42dbbf">AUTO</span>  Pro</b>　　 ROS 2 Humble   ·   192.168.1.122'), 1)
+        top.addWidget(QLabel('<b style="font-size:21px">JET<span style="color:#42dbbf">AUTO</span>  Pro</b>　　 ROS 2 Humble'), 1)
+        self.settings = QSettings('JetAuto', 'Console')
+        try:
+            self.robot_ip = net.robot_ip(self.settings.value('robot/ip', net.DEFAULT_IP, type=str))
+        except ValueError:
+            self.robot_ip = net.DEFAULT_IP
+        self.ip_button = button(top, '修改 IP · '+self.robot_ip, self.edit_ip)
         self.status = QLabel('等待机械臂回读')
         self.status.setObjectName('status')
         top.addWidget(self.status)
@@ -79,7 +87,8 @@ class Console(QWidget):
         self.distance = QSpinBox()
         self.distance.setRange(2,10)
         self.distance.setValue(5)
-        self.distance.setSuffix(' mm / 段')
+        self.distance.setSuffix(' mm / 试算步长')
+        self.distance.setToolTip('仅用于规划，一次按键可能移动多个步长，松键发送 STOP')
         left.addWidget(self.distance)
         self.keys = QLabel()
         self.keys.setWordWrap(True)
@@ -121,7 +130,11 @@ class Console(QWidget):
             label.setMinimumHeight(42)
             label.setObjectName('video')
             view.addWidget(label,1)
-            self.cameras.append(net.Camera(label))
+            render = None
+            if i == 1:
+                from .gripper_preview import GripperPreview
+                render = GripperPreview(lambda: self.latest if self.online() else None)
+            self.cameras.append(net.Camera(label, render))
             button(view,'放大画面',lambda i=i: self.zoom(i))
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -154,6 +167,10 @@ class Console(QWidget):
             row.addWidget(value)
             self.gauges.append((gauge,value))
         self.actual = QLabel('等待六轴回读')
+        try:
+            self.angle_cal = cartesian.scales()
+        except ValueError:
+            self.angle_cal = None
         feedback.addWidget(self.actual)
         self.actual.show()
         table = group(right, '轨迹核对')
@@ -183,8 +200,15 @@ class Console(QWidget):
         self.telemetry = QLabel('编码器  ·  电池')
         self.telemetry.setWordWrap(True)
         base.addWidget(self.telemetry)
-        base.addWidget(QLabel('平移速度   ·   m/s'))
-        self.rate = combo(base, '0.05 0.10 0.15')
+        base.addWidget(QLabel('W/S 前后 · A/D 左右平移\n松键或 Esc 停车\n平移速度   ·   m/s'))
+        self.rate = QDoubleSpinBox()
+        self.rate.setDecimals(2)
+        self.rate.setRange(0.01, 0.50)
+        self.rate.setSingleStep(0.01)
+        self.rate.setValue(0.05)
+        self.rate.setToolTip('输入 0.01–0.50 m/s，按回车后可用 WASD')
+        self.rate.editingFinished.connect(self.setFocus)
+        base.addWidget(self.rate)
         self.pad = QWidget()
         base.addWidget(self.pad)
         grid = QGridLayout(self.pad)
@@ -224,11 +248,54 @@ class Console(QWidget):
         self.camera_retry = QTimer(self)
         self.camera_retry.setSingleShot(True)
         self.camera_retry.timeout.connect(self.camera)
+        self.monitor = monitor
+        self.start_connections()
+        self.timer.start(100)
+
+    def start_connections(self):
+        monitor = self.monitor
         if monitor:
             self.camera_retry.start(0)
         self.session = net.ArmSession(self,self.session_changed) if monitor else None
         self.stream = net.PoseStream(self, self.stream_pose, self.connection_status, self.task_status) if monitor else None
-        self.timer.start(100)
+
+    def edit_ip(self):
+        if self.arm or self.velocity or self.task_active or self.starting or self.stopping or not self.controls.isEnabled():
+            QMessageBox.information(self, '修改 IP', '请先停车，等待机械臂和分拣任务结束。')
+            return
+        value, ok = QInputDialog.getText(self, '修改小车 IP',
+            '输入小车当前的 IPv4 地址。确认后保存并重新连接。', text=self.robot_ip)
+        if not ok:
+            return
+        try:
+            address = net.robot_ip(value)
+        except ValueError:
+            QMessageBox.warning(self, '地址无效', '请输入有效的小车 IPv4 地址，例如 '+net.DEFAULT_IP)
+            return
+        if self.task_active or self.closing:
+            return
+        self.settings.setValue('robot/ip', address)
+        self.settings.sync()
+        if self.settings.status()!=QSettings.NoError:
+            QMessageBox.warning(self, '保存失败', '无法保存地址，已保留当前连接。')
+            return
+        reconnect_base = self.chassis is not None
+        self.stop()
+        self.close_connections()
+        self.robot_ip = address
+        self.ip_button.setText('修改 IP · '+address)
+        self.last_stream_pose = 0
+        self.latest = None
+        self.closing = False
+        self.reset()
+        self.actual.setText('等待新回读')
+        self.connection_status('正在重新连接…')
+        self.status.setText('正在连接 '+address)
+        self.start_connections()
+        self.refresh_actions()
+        if reconnect_base:
+            self.connect_base()
+        self.setFocus()
 
     def switch_mode(self):
         self.stop()
@@ -247,12 +314,14 @@ class Console(QWidget):
         self.empty.setText('实机键控 · 请查看六轴反馈' if mode in (1,2) else
                            '切换至机械臂模式查看轨迹' if mode==3 else
                            '点击「预览」核对起点与每帧目标')
-        self.keys.setText('实机直控 · 按住移动，松开停止\nW/S 等高前后   A/D 等高左右   ↑/↓ 升降'
+        self.keys.setText('W/S 伸缩　↑/↓ 升降（按住至边界）\nA/D 5号底座逆时针/顺时针（俯视）\n松键后超 ±5° 自动调腕　H 调平\n仅动 2 号腕，夹爪会摆动　Esc 停止'
                           if mode==1 else '数字键选 ID · 松键停止\n按住 A 减少 / D 增加脉冲')
         self.reset()
         self.setFocus()
 
-    def disarm(self):
+    def disarm(self, normal_release=False):
+        if not normal_release:
+            self.trim_allowed = False
         if self.held and self.holding and not self.ending:
             self.ending = True
             if self.session and self.session.ready:
@@ -261,28 +330,46 @@ class Console(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if self.held and kind in (QEvent.ApplicationDeactivate,QEvent.WindowDeactivate,
+        if self.base_key and kind in (QEvent.ApplicationDeactivate, QEvent.WindowDeactivate,
+                                      QEvent.MouseButtonPress):
+            self.stop()
+        if self.holding and kind in (QEvent.ApplicationDeactivate,QEvent.WindowDeactivate,
                                   QEvent.MouseButtonPress):
             self.disarm()
         if kind not in (QEvent.KeyPress,QEvent.KeyRelease) or self.closing:
             return False
         key = {Qt.Key_Up:'Up',Qt.Key_Down:'Down',Qt.Key_W:'W',Qt.Key_A:'A',
-               Qt.Key_S:'S',Qt.Key_D:'D'}.get(event.key(),event.text())
+               Qt.Key_S:'S',Qt.Key_D:'D',Qt.Key_H:'H'}.get(event.key(),event.text())
         if kind==QEvent.KeyRelease:
+            if key==self.base_key:
+                if not event.isAutoRepeat():
+                    self.stop()
+                return True
             if key and key==self.held and not event.isAutoRepeat():
-                self.disarm()
+                self.disarm(normal_release=True)
                 return True
             return False
         mode = self.mode.currentIndex()
-        if mode not in (1,2) or not self.isActiveWindow():
+        if mode not in (1,2,3) or not self.isActiveWindow():
             return False
         if event.key()==Qt.Key_Escape:
+            if mode==3:
+                self.stop()
+                return True
             self.disarm()
             return True
         if QApplication.activeModalWidget() or QApplication.activePopupWidget():
             return False
-        if event.modifiers()!=Qt.NoModifier or isinstance(self.focusWidget(),(QSpinBox,QComboBox,QPlainTextEdit,QTableWidget)):
+        if event.modifiers()!=Qt.NoModifier or isinstance(self.focusWidget(),(QSpinBox,QDoubleSpinBox,QComboBox,QPlainTextEdit,QTableWidget)):
             return False
+        if mode==3:
+            if key not in self.base_moves:
+                return False
+            if (not event.isAutoRepeat() and self.chassis and self.pad.isEnabled()
+                    and not self.task_active and (self.base_key or not self.velocity)):
+                self.base_key = key
+                self.drive(self.base_moves[key])
+            return True
         if mode==2 and key in ('1','2','3','4','5','7'):
             if self.controls.isEnabled():
                 self.axis.setCurrentIndex(m.IDS.index(int(key)))
@@ -296,6 +383,10 @@ class Console(QWidget):
     def begin_hold(self,key):
         # A change of direction replaces the current velocity intent. Never
         # retain a queue of key events or a target from the previous direction.
+        if self.holding and (key=='H' or self.held=='H'):
+            if key!=self.held:
+                self.disarm()
+            return
         if self.task_active or self.starting or self.stopping or self.scene.isHidden():
             return
         if self.held == key or (not self.holding and (self.arm or not self.controls.isEnabled())):
@@ -303,8 +394,15 @@ class Console(QWidget):
         if not self.session or not self.online():
             self.status.setText('请等待实时连接')
             return
+        if self.holding and self.mode.currentIndex()==1 and not self.ending:
+            # Stop the old group before planning from the new measured pose.
+            self.disarm()
         self.held = key
-        self.line(f"按键 {key} · {self.mode.currentText()} · {self.speed.value()} 脉冲/s")
+        speed = self.speed.value()
+        if key=='Trim':
+            self.line('停稳后检查水平偏差 · Esc 取消')
+        else:
+            self.line(f"按键 {key} · {self.mode.currentText()} · {speed} 脉冲/s")
         if self.holding:
             if not self.ending:
                 self.session.process.write(f'KEY {key}\n'.encode())
@@ -312,12 +410,15 @@ class Console(QWidget):
             return
         self.holding = True
         self.ending = False
+        self.trim_allowed = self.mode.currentIndex()==1 and key in ('W','S','A','D','Up','Down')
         self.request('hold')
 
     def still_held(self):
         if (not self.held or not self.isActiveWindow() or not self.online() or self.closing
                 or QApplication.activeModalWidget() or QApplication.activePopupWidget()):
             return False
+        if self.held=='Trim':
+            return True
         if sys.platform == 'win32':
             from ctypes import windll
             vk = {'Up':0x26,'Down':0x28}.get(self.held,ord(self.held[0]))
@@ -350,7 +451,9 @@ class Console(QWidget):
         for (bar,label),x in zip(self.gauges,pose):
             bar.setValue(max(bar.minimum(),min(x,bar.maximum())))
             label.setText(str(x))
-        self.actual.setText('最近回读   '+time.strftime('%H:%M:%S'))
+        pitch = ('水平偏差 %.2f°' % cartesian.pitch_error(pose,self.angle_cal)
+                 if self.angle_cal else '角度标定不完整')
+        self.actual.setText(self.feedback_time+'  ·  '+pitch)
 
     def session_changed(self, text):
         if not self.session.ready:
@@ -501,7 +604,6 @@ class Console(QWidget):
         self.controls.setEnabled(False)
         self.status.setText('实机键控 · '+self.held if mode=='hold' else '请求中  ·  '+mode)
         lines = []
-        intervals = []
         started = time.monotonic()
 
         def receive(s):
@@ -509,16 +611,15 @@ class Console(QWidget):
                 if s.startswith('KEY_CHANNEL '):
                     self.line('键控 · Jetson 本地循环')
                     return
+                if s=='MOTION_DONE':
+                    lines.append(s)
+                    return
                 if s.startswith('@PING '):
                     if not self.ending and self.still_held():
                         self.session.process.write(('PONG '+s.split()[1]+'\n').encode())
                     elif not self.ending:
-                        self.disarm()
-                    return
-                if s.startswith('KEY_TIMING '):
-                    intervals.append(int(s.split()[-1]))
-                    if len(intervals)%5==0:
-                        self.status.setText(f'键控周期 {sum(intervals[-5:])/5:.0f} ms')
+                        self.disarm(normal_release=self.isActiveWindow() and self.online()
+                                    and not QApplication.activeModalWidget() and not QApplication.activePopupWidget())
                     return
             lines.append(s)
             if s.startswith('FRAME '):
@@ -530,13 +631,14 @@ class Console(QWidget):
             # A new press can fall between STOP and its acknowledgement.
             restart = self.held if (mode=='hold' and not code and self.ending
                                     and self.still_held()) else None
+            trim = (mode=='hold' and self.trim_allowed and 'MOTION_DONE' in lines
+                    and self.online() and self.isActiveWindow() and not self.closing
+                    and not QApplication.activeModalWidget() and not QApplication.activePopupWidget())
             self.holding = self.ending = False
             self.disarm()
             self.arm = None
             self.sync_task()
             elapsed = (time.monotonic()-started)*1000
-            if intervals:
-                self.line(f'键控 {len(intervals)} 段 · 平均 {sum(intervals)/len(intervals):.0f} ms · 最慢 {max(intervals)} ms')
             self.line(f'{mode} 往返总耗时 {elapsed:.0f} ms')
             self.status.setText(f'请求结束 · {elapsed:.0f} ms')
             if code or any(s.startswith(('LOCK ','ERROR','REJECT')) for s in lines):
@@ -554,6 +656,11 @@ class Console(QWidget):
                 return
             if restart:
                 self.begin_hold(restart)
+                return
+            if lines and lines[-1].startswith(('补偿达标','停止后偏差')):
+                self.status.setText(lines[-1])
+            if trim:
+                self.begin_hold('Trim')
                 return
             try:
                 if mode == 'preview':
@@ -689,6 +796,9 @@ class Console(QWidget):
         net.launch(self,'timeout 15s ros2 service call /sort/'+name+' std_srvs/srv/Trigger {}',receive,finish)
 
     def connect_base(self):
+        # Keep focus out of the speed editor when disabling the button.
+        if self.focusWidget() is self.link:
+            self.setFocus()
         self.link.setEnabled(False)
         def receive(s):
             if s=='READY':
@@ -700,6 +810,7 @@ class Console(QWidget):
                 self.line(s)
         def finish(code):
             self.chassis = None
+            self.base_key = None
             self.velocity = ''
             self.pad.setEnabled(False)
             self.link.setEnabled(True)
@@ -711,7 +822,10 @@ class Console(QWidget):
             self.chassis.write((s+'\n').encode())
 
     def drive(self,v):
-        self.velocity = ' '.join(f'{x*float(self.rate.currentText()):.3f}' for x in v)
+        speed = self.rate.value()
+        x, y, yaw = v
+        angular = max(-0.75, min(0.75, yaw * speed))
+        self.velocity = f'{x*speed:.3f} {y*speed:.3f} {angular:.3f}'
         self.send(self.velocity)
 
     def count(self,sign):
@@ -720,6 +834,7 @@ class Console(QWidget):
             self.send(f'drive {sign*500}')
 
     def stop(self):
+        self.base_key = None
         self.velocity = ''
         self.send('stop')
 
@@ -757,6 +872,10 @@ class Console(QWidget):
             event.ignore()
             return
         QApplication.instance().removeEventFilter(self)
+        self.close_connections()
+        event.accept()
+
+    def close_connections(self):
         self.closing = True
         self.camera_retry.stop()
         if self.session:
@@ -770,7 +889,6 @@ class Console(QWidget):
             if not p.waitForFinished(400):
                 p.kill()
                 p.waitForFinished(500)
-        event.accept()
 
 
 def main():

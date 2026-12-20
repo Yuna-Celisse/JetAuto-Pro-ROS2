@@ -13,7 +13,7 @@ from std_msgs.msg import Empty, Int32MultiArray, UInt16
 from .forward_drive import MAX_FORWARD_COUNTS
 
 
-MAX_LINEAR_SPEED = 0.25
+MAX_LINEAR_SPEED = 0.50
 MAX_ANGULAR_SPEED = 0.80
 TELEOP_COMMAND_TIMEOUT = 0.40
 DRIVE_RESULT_TIMEOUT = 20.0

@@ -14,6 +14,7 @@ from jetauto_chassis_i2c.chassis_client import (  # noqa: E402
 
 
 def test_velocity_parser_accepts_forward_strafe_and_rotation():
+    assert parse_velocity('0.50 0 0') == [0.50, 0.0, 0.0]
     assert parse_velocity('0.10 0 0') == [0.10, 0.0, 0.0]
     assert parse_velocity('0 -0.10 0') == [0.0, -0.10, 0.0]
     assert parse_velocity('0 0 0.35') == [0.0, 0.0, 0.35]

@@ -71,6 +71,8 @@ if [ "__INSTALL_SERVICE__" = "true" ]; then
   fi
   sudo -n cp /tmp/jetauto_arm_deploy/scripts/99-jetauto-usb-camera.rules /etc/udev/rules.d/99-jetauto-usb-camera.rules
   sudo -n udevadm control --reload-rules
+  sudo -n udevadm trigger --subsystem-match=video4linux --action=change
+  sudo -n udevadm settle --timeout=5
   sudo -n cp /tmp/jetauto_arm_deploy/scripts/jetauto-arm.service /etc/systemd/system/jetauto-arm.service
   sudo -n cp /tmp/jetauto_arm_deploy/scripts/jetauto-sort.service /etc/systemd/system/jetauto-sort.service
   sudo -n cp /tmp/jetauto_arm_deploy/scripts/jetauto-chassis.service /etc/systemd/system/jetauto-chassis.service

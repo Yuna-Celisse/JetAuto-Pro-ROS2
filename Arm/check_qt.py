@@ -8,6 +8,22 @@ w.setAttribute(ui.Qt.WA_DontShowOnScreen)
 w.show()
 app.processEvents()
 assert w.model.isValid()
+import cv2
+import numpy as np
+assert w.cameras[0].render is None
+preview = w.cameras[1].render
+blank = np.zeros((240,320,3), np.uint8)
+assert preview.overlay(blank)[1] is None
+for channel, color in enumerate(('blue','green','red')):
+    frame = blank.copy()
+    frame[60:120,40:100,channel] = 255
+    jpeg = cv2.imencode('.jpg',frame)[1]
+    _, target = preview.overlay(cv2.imdecode(jpeg,cv2.IMREAD_COLOR))
+    assert target.color == color and abs(target.u-70)<2 and abs(target.v-90)<2
+    pix = preview(jpeg.tobytes()).toImage()
+    assert pix.pixelColor(160,120).name()=='#ffff00'
+    assert pix.pixelColor(70,90).name()=='#ff0000'
+print('Gripper JPEG overlay OK')
 w.line("READBACK 500 500 500 500 500 500")
 initial = w.model.grabFramebuffer()
 assert not initial.isNull()
@@ -20,6 +36,24 @@ for i in range(6):
     assert w.model.pose == sample
     assert w.model.grabFramebuffer() != initial, i
 print('GL six joints OK')
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+with TemporaryDirectory() as folder:
+    path = folder+'/robot.ini'
+    w.settings = ui.QSettings(path, ui.QSettings.IniFormat)
+    old = w.robot_ip
+    with patch.object(ui.QInputDialog,'getText',return_value=('999.1.1.1',True)), patch.object(ui.QMessageBox,'warning') as warning:
+        w.edit_ip()
+        assert warning.called and w.robot_ip==old
+    with patch.object(ui.QInputDialog,'getText',return_value=(' 192.168.1.133 ',True)):
+        w.edit_ip()
+    assert ui.QSettings(path,ui.QSettings.IniFormat).value('robot/ip')==w.robot_ip=='192.168.1.133'
+    with patch.object(ui.net.QProcess,'start') as start:
+        ui.net.launch(w,'true',print,print)
+        args = start.call_args.args[1]
+        assert 'HostName=192.168.1.133' in args and 'StrictHostKeyChecking=yes' in args
+    w.robot_ip = old
+print('IP validation, persistence and SSH target OK')
 calls = []
 pose = [500]*6
 data = dict(start=pose,frames=[[500,500,215,15,700,500,500]])
@@ -164,8 +198,33 @@ session.line('KEY_TIMING 2 63')
 assert len(calls)==n
 press(Qt.Key_A)
 release(Qt.Key_W)
-assert calls[-1]==b'KEY A\n'
+assert calls[-1]==b'STOP\n'
+session.line('@DONE 0')
+assert calls[-1]==b'237 hold A 0 5\n'
 release(Qt.Key_A)
+assert calls[-1]==b'STOP\n'
+session.line('@DONE 0')
+press(Qt.Key_W)
+release(Qt.Key_W)
+session.line('MOTION_DONE')
+session.line('@DONE 0')
+assert calls[-1]==b'237 hold Trim 0 5\n'
+press(Qt.Key_Escape)
+assert calls[-1]==b'STOP\n'
+session.line('@DONE 0')
+for cancel in (Qt.Key_Escape, None):
+    press(Qt.Key_W)
+    if cancel:
+        press(cancel)
+    else:
+        release(Qt.Key_W)
+        w.eventFilter(w,QEvent(QEvent.WindowDeactivate))
+    session.line('MOTION_DONE')
+    session.line('@DONE 0')
+    assert calls[-1]==b'STOP\n' and not w.holding
+press(Qt.Key_H)
+assert calls[-1]==b'237 hold H 0 5\n'
+release(Qt.Key_H)
 assert calls[-1]==b'STOP\n'
 session.line('@DONE 0')
 w.mode.setCurrentIndex(2)
@@ -185,6 +244,54 @@ n = len(calls)
 session.done(1)
 assert w.arm is None and not w.online() and len(calls)==n
 print('Session and endpoint handling OK')
+w.mode.setCurrentIndex(3)
+press(Qt.Key_W)
+assert not w.velocity
+from unittest.mock import Mock
+del w.send
+w.link.setFocus()
+with patch.object(ui.net, 'launch', return_value=Mock()) as launch_base:
+    w.link.click()
+    receive_base = launch_base.call_args.args[2]
+    press(Qt.Key_W)
+    w.chassis.write.assert_not_called()
+    receive_base('READY')
+    print('Focus after READY:', type(w.focusWidget()).__name__)
+assert w.rate.value()==0.05
+press(Qt.Key_W)
+w.chassis.write.assert_called_with(b'0.050 0.000 0.000\n')
+press(Qt.Key_A)
+release(Qt.Key_W)
+assert w.velocity=='0.000 0.050 0.000'
+release(Qt.Key_A)
+w.chassis.write.assert_called_with(b'stop\n')
+w.rate.setFocus()
+press(Qt.Key_W)
+assert not w.velocity
+from PySide6.QtTest import QTest
+w.rate.selectAll()
+QTest.keyClicks(w.rate,'0.12')
+QTest.keyClick(w.rate,Qt.Key_Return)
+press(Qt.Key_D)
+assert w.velocity=='0.000 -0.120 0.000'
+release(Qt.Key_D)
+w.rate.setValue(0.50)
+press(Qt.Key_W)
+w.chassis.write.assert_called_with(b'0.500 0.000 0.000\n')
+release(Qt.Key_W)
+w.drive((0,0,3))
+assert w.velocity=='0.000 0.000 0.750'
+w.stop()
+w.rate.setValue(0.05)
+press(Qt.Key_S)
+assert w.velocity=='-0.050 0.000 0.000'
+press(Qt.Key_Escape)
+assert not w.velocity
+press(Qt.Key_D)
+assert w.velocity=='0.000 -0.050 0.000'
+w.eventFilter(w,QEvent(QEvent.WindowDeactivate))
+assert not w.velocity
+w.chassis = None
 del w.isActiveWindow
 w.close()
 print('Qt offline OK')
@@ -202,40 +309,5 @@ assert not w.velocity
 print('Camera and focus OK')
 
 
-# The same key press must retain the initial height despite feedback drift.
-from console import cartesian as ik
-cal = ik.scales()
-initial_pose = [535,21,428,234,523,671]
-anchor = ik.xyz(initial_pose,cal)
-for key in 'WSAD':
-    current = initial_pose.copy()
-    for index in range(15):
-        if index == 3:
-            current[3] += 3
-            assert abs(ik.xyz(current,cal)[2]-anchor[2]) > 1
-        target = ik.step(current,key,5,150,anchor)['frames'][0][1:]
-        point = ik.xyz(target,cal)
-        assert abs(point[2]-anchor[2]) <= .5
-        assert sum((x-y)*d for x,y,d in zip(point,ik.xyz(current,cal),ik.DIRECTIONS[key]))>0
-        current = target
-print('XY height lock and drift correction OK')
-
-
-# Reproduce logged vertical offsets with the observed six-axis posture.
-for key, drift in [('W',7.0), ('S',6.6)]:
-    p = [535,204,372,516,512,670]
-    origin = ik.xyz(p,cal)
-    anchor = (*origin[:2],origin[2]+drift)
-    for _ in range(2):
-        p = ik.step(p,key,5,200,anchor)['frames'][0][1:]
-        point = ik.xyz(p,cal)
-        assert abs(point[2]-anchor[2]) < drift
-        assert (point[0]-origin[0])*ik.DIRECTIONS[key][0]>0
-        drift = abs(point[2]-anchor[2])
-    assert drift <= .5
-    for offset in (-20,-11,11,20):
-        goal = ik.step(p,key,5,200,(*point[:2],point[2]+offset))['frames'][0][1:]
-        corrected = ik.xyz(goal,cal)
-        assert 0 < (corrected[2]-point[2]) * (1 if offset>0 else -1) <= 4.5
-        assert max(abs(a-b) for a,b in zip(goal,p))<=24
-print('W/S recovery OK')
+from check_cartesian import check_segments
+check_segments()

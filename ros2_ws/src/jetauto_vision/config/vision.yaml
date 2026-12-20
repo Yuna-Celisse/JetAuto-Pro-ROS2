@@ -1,6 +1,6 @@
 camera_node:
   ros__parameters:
-    video_device: /dev/video0
+    video_device: /dev/jetauto-depth
     width: 320
     height: 240
     fps: 15.0
